@@ -3,7 +3,8 @@
 ShelfSaver watches the video folders you choose and shrinks the files that are worth
 shrinking by converting them to H.265 on your graphics card (NVIDIA, AMD or Intel). It checks every new file
 (length, tracks, plays from start to finish, meaningfully smaller) before it replaces the
-original, and it never removes anything you did not agree to.
+original, and it never removes anything you did not agree to. A file that only has soundtracks
+removed just has to come out smaller, since nothing else in it changes.
 
 You use it from a web page, and it runs on:
 

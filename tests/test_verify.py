@@ -136,6 +136,33 @@ def test_ten_percent_savings_passes(tmp_path):
     assert verify_output(src, out, convert(), "ffmpeg", "ffprobe").passed
 
 
+def _strip_pair(tmp_path, ratio, vcodec="libx264"):
+    """A source and its audio-removed copy, the source sized so the copy is `ratio` of it."""
+    src = _src(tmp_path, audio=(("eng", ""), ("spa", "")))
+    spa = tuple(s.index for s in src.streams if s.kind == "audio" and s.language == "spa")
+    out = _out(tmp_path, vcodec=vcodec, crf=30, audio=(("eng", ""),))
+    return dataclasses.replace(src, size=int(out.stat().st_size / ratio)), out, strip(remove_audio=spa)
+
+
+def test_removing_soundtracks_only_needs_any_saving(tmp_path):
+    src, out, decision = _strip_pair(tmp_path, 0.98)
+    r = verify_output(src, out, decision, "ffmpeg", "ffprobe")
+    assert r.passed and r.checks["smaller"], r
+
+
+def test_removing_soundtracks_still_has_to_make_the_file_smaller(tmp_path):
+    src, out, decision = _strip_pair(tmp_path, 1.0)
+    r = verify_output(dataclasses.replace(src, size=out.stat().st_size), out, decision,
+                      "ffmpeg", "ffprobe")
+    assert not r.passed and r.not_worth_it and r.reason == "Would not save enough"
+
+
+def test_a_conversion_that_also_removes_soundtracks_still_needs_ten_percent(tmp_path):
+    src, out, decision = _strip_pair(tmp_path, 0.95, vcodec="libx265")
+    r = verify_output(src, out, convert(remove_audio=decision.remove_audio), "ffmpeg", "ffprobe")
+    assert not r.passed and r.not_worth_it and r.checks["tracks"]
+
+
 def test_length_failure_with_small_output_is_not_flagged_not_worth_it(tmp_path):
     src = dataclasses.replace(_src(tmp_path, seconds=10), size=1)
     r = verify_output(src, _out(tmp_path, seconds=5), convert(), "ffmpeg", "ffprobe")

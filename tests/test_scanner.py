@@ -383,6 +383,37 @@ def test_dolby_vision_recheck_leaves_libraries_without_track_removal_alone(env):
     assert env.db.get_setting(f"dolby_vision_rechecked:{env.lib.id}") == "1"
 
 
+def _audio_removal_not_worth_it(env, why="Only the extra audio tracks can be removed"):
+    path = env.root / "multi.mkv"
+    make_video(path, seconds=2, size=SIZE, vcodec="libx265", crf=28,
+               audio=(("eng", "English"), ("spa", "Spanish")))
+    st = os.stat(path)
+    row = env.db.upsert_file(env.lib.id, str(path), st.st_size, st.st_mtime, "skipped",
+                             "Would not save enough")
+    run = env.db.start_run(row.id, st.st_size, "H.265", None, why)
+    env.db.update_run(run.id, state="not_worth_it", error="Would not save enough")
+    env.db.update_library(env.lib.id, english_only=True)
+    env.db.set_setting(f"audio_removal_retried:{env.lib.id}", "")  # as before the update
+    return path
+
+
+def test_audio_removals_once_held_to_ten_percent_are_tried_again_once(env):
+    path = _audio_removal_not_worth_it(env)
+    env.scanner.scan_library(env.lib.id)
+    assert env.status(path) == "queued"
+    st = os.stat(path)
+    env.db.upsert_file(env.lib.id, str(path), st.st_size, st.st_mtime, "skipped",
+                       "Would not save enough")
+    env.scanner.scan_library(env.lib.id)
+    assert env.status(path) == "skipped"  # only once
+
+
+def test_conversions_that_saved_too_little_are_not_tried_again(env):
+    path = _audio_removal_not_worth_it(env, why="Uses far more data than it needs at this resolution")
+    env.scanner.scan_library(env.lib.id)
+    assert env.reason(path) == "Would not save enough"
+
+
 def test_the_scanner_keeps_the_default_language_from_settings(env):
     path = env.root / "multi.mkv"
     make_video(path, seconds=2, size=SIZE, vcodec="libx265", crf=28,

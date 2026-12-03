@@ -155,6 +155,10 @@ def _stream_lengths_ok(source: MediaInfo, output: MediaInfo, out_path, decision,
 
 
 def _smaller_ok(source: MediaInfo, output: MediaInfo, decision: Decision) -> bool:
+    # Removing soundtracks only copies everything else, so any saving is worth having; a
+    # minimum share is only asked of a conversion, whose new picture costs some quality.
+    if decision.action == "strip_only":
+        return output.size < source.size
     least = H265_MIN_SAVINGS if decision.sample_first else MIN_SAVINGS
     return output.size <= source.size * (1 - least)
 

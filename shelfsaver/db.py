@@ -398,6 +398,15 @@ class Database:
              expected_size, expected_mtime))
         return cur.rowcount > 0
 
+    def skipped_after_last_run(self, library_id: int, reason: str, why: str) -> list[FileRow]:
+        """Files skipped for `reason` whose newest run was started with `why`."""
+        rows = self._query(
+            "SELECT * FROM files f WHERE f.library_id=? AND f.status='skipped' AND f.reason=?"
+            " AND (SELECT r.why FROM runs r WHERE r.file_id=f.id"
+            "      ORDER BY r.started_at DESC, r.id DESC LIMIT 1)=?",
+            (library_id, reason, why))
+        return [_file(row) for row in rows]
+
     def set_file_tracks(self, id: int, tracks: str) -> None:
         """Fill in the tracks of a row that has none yet, leaving everything else as it is."""
         self._exec("UPDATE files SET tracks=? WHERE id=? AND tracks IS NULL", (tracks, id))
