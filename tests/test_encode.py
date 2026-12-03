@@ -107,6 +107,20 @@ def test_mp4_output_is_tagged_hvc1():
     assert "hvc1" in cmd
 
 
+def test_dolby_vision_mp4_lets_ffmpeg_write_its_dolby_vision_box():
+    i = info(ext=".mp4", video_codec="hevc", dolby_vision=True, streams=eng_spa())
+    cmd = build_command(i, strip(remove_audio=(2,)), "medium", Path("a.mp4"), Path("b.mp4"), "ffmpeg")
+    assert cmd[cmd.index("-strict") + 1] == "unofficial"
+    assert cmd[cmd.index("-c:v") + 1] == "copy"
+
+
+def test_strict_is_only_relaxed_for_dolby_vision_mp4():
+    plain = build_command(info(ext=".mp4"), convert(), "medium", Path("a.mp4"), Path("b.mp4"), "ffmpeg")
+    mkv = build_command(info(dolby_vision=True, streams=eng_spa()), strip(remove_audio=(2,)),
+                        "medium", Path("a.mkv"), Path("b.mkv"), "ffmpeg")
+    assert "-strict" not in plain and "-strict" not in mkv
+
+
 def test_encoder_targets_main_video_not_cover_art():
     streams = (Stream(0, "video", "mjpeg", is_cover_art=True),
                Stream(1, "video", "h264", is_default=True),

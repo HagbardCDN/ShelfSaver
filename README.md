@@ -55,6 +55,10 @@ These show a fresh install with nothing converted yet, and the folder names are 
 - Can shrink H.265 files that are far bigger than they need to be. It tests a short sample first
   and only converts when the file would come out at least 25% smaller. HDR files are left as
   they are. This is off unless you turn it on for a library.
+- Never converts Dolby Vision video, since converting would lose the Dolby Vision picture. The
+  soundtrack and commentary options above still apply to these files: the video is copied over
+  untouched, and the new file must still have its Dolby Vision information before it replaces
+  the original.
 - Shows drive health on Windows (Settings, then Drive health): what Windows reports for every
   disk behind your libraries and scratch disk, including each disk in a Storage Spaces array, with
   temperature, hours and errors where the disk provides them. It checks every hour and warns on

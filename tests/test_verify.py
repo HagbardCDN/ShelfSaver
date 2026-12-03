@@ -100,6 +100,28 @@ def test_strip_only_keeps_source_codec(tmp_path):
     assert r.passed, r
 
 
+def _dolby_vision_strip(tmp_path):
+    src = _src(tmp_path, audio=(("eng", ""), ("spa", "")))
+    spa = tuple(s.index for s in src.streams if s.kind == "audio" and s.language == "spa")
+    out = _out(tmp_path, vcodec="libx264", crf=30, audio=(("eng", ""),))
+    return dataclasses.replace(src, dolby_vision=True), out, strip(remove_audio=spa)
+
+
+def test_losing_dolby_vision_fails(tmp_path):
+    src, out, decision = _dolby_vision_strip(tmp_path)
+    r = verify_output(src, out, decision, "ffmpeg", "ffprobe")
+    assert not r.passed and r.reason == "New file lost the Dolby Vision picture"
+
+
+def test_kept_dolby_vision_passes(tmp_path, monkeypatch):
+    import shelfsaver.verify as v
+    src, out, decision = _dolby_vision_strip(tmp_path)
+    real = v.probe
+    monkeypatch.setattr(v, "probe", lambda *a: dataclasses.replace(real(*a), dolby_vision=True))
+    r = verify_output(src, out, decision, "ffmpeg", "ffprobe")
+    assert r.passed, r
+
+
 def test_nine_percent_savings_is_not_worth_it(tmp_path):
     out = _out(tmp_path)
     src = dataclasses.replace(_src(tmp_path), size=int(out.stat().st_size / 0.91))

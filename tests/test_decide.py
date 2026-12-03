@@ -51,9 +51,21 @@ def test_unknown_bitrate_converts():
     assert decide(info(video_bitrate=None), "medium", False).action == "convert"
 
 
-def test_dolby_vision_skips_even_with_english_only():
-    d = decide(info(dolby_vision=True, video_codec="hevc", streams=eng_spa()), "high", True)
+def test_dolby_vision_skips_when_there_is_no_audio_to_remove():
+    d = decide(info(dolby_vision=True, video_codec="hevc", streams=eng_spa()), "high", False)
     assert d.action == "skip" and d.reason == "Dolby Vision, left as is"
+
+
+def test_dolby_vision_only_has_its_extra_audio_removed():
+    d = decide(info(dolby_vision=True, video_codec="hevc", streams=eng_spa()), "high", True)
+    assert (d.action, d.reason, d.remove_audio) == ("strip_only", "Dolby Vision, left as is", (2,))
+    assert not d.sample_first
+
+
+def test_dolby_vision_is_never_converted_even_when_it_would_otherwise_be():
+    # A big H.264 file is normally converted; with Dolby Vision only its audio may change.
+    d = decide(info(dolby_vision=True, streams=eng_spa()), "high", True)
+    assert d.action == "strip_only" and d.remove_audio == (2,)
 
 
 def test_hardlink_skips(): assert decide(info(), "high", False, nlink=2).reason == "Linked to another copy"
@@ -257,6 +269,8 @@ def test_oversized_h265_keeps_its_extra_audio_removal():
 def test_dolby_vision_h265_is_never_sampled():
     d = decide(_h265(dolby_vision=True), "medium", False, shrink_h265=True)
     assert d.reason == "Dolby Vision, left as is"
+    d = decide(_h265(dolby_vision=True, streams=eng_spa()), "medium", True, shrink_h265=True)
+    assert (d.action, d.sample_first) == ("strip_only", False)
 
 
 def test_h264_is_never_sampled_first():
@@ -340,10 +354,10 @@ def test_both_rules_never_remove_every_audio_track():
         assert kept, d
 
 
-def test_commentary_removal_does_not_override_a_dolby_vision_skip():
+def test_commentary_is_removed_from_dolby_vision_without_converting_it():
     streams = commentary_streams(("eng", True, False), ("eng", False, True))
     d = decide(info(dolby_vision=True, streams=streams), "high", False, remove_commentary=True)
-    assert d.action == "skip" and d.reason == "Dolby Vision, left as is"
+    assert (d.action, d.reason, d.remove_audio) == ("strip_only", "Dolby Vision, left as is", (2,))
 
 
 def test_the_reason_for_removing_only_tracks_does_not_claim_they_are_other_languages():

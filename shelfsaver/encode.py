@@ -114,6 +114,10 @@ def build_command(info: MediaInfo, decision: Decision, level: str,
         if to_mp4:
             cmd += [f"-tag:v:{v}", "hvc1"]
 
+    # FFmpeg only writes MP4's Dolby Vision box (dvcC/dvvC) when told to; without it players
+    # treat the copied video as plain HDR. MKV gets its Dolby Vision record either way.
+    if to_mp4 and info.dolby_vision:
+        cmd += ["-strict", "unofficial"]
     cmd += ["-map_metadata", "0", "-map_chapters", "0",
             "-max_muxing_queue_size", "4096", str(output)]
     return cmd
