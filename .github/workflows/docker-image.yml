@@ -5,6 +5,8 @@
 #   pull request     builds and smoke-tests only. It never logs in and never pushes, so a pull
 #                    request (including one from a fork) cannot publish anything.
 #   push of a v* tag builds the tagged version and publishes it as <version> and "latest".
+#   push to dev      builds the dev branch and publishes it as "dev", the test image that the
+#                    dev update channel points Docker users to.
 #   weekly schedule  rebuilds the LATEST RELEASE tag (not main) and republishes it under the same
 #                    names, so Debian security updates reach the image without a new release.
 #   manual run       same as the schedule; for trying it out.
@@ -21,6 +23,7 @@ on:
       - .github/workflows/docker-image.yml
   push:
     tags: ["v*"]
+    branches: [dev]
   schedule:
     - cron: "17 4 * * 1"   # Mondays 04:17 UTC; an off-the-hour minute avoids the busiest queue
   workflow_dispatch:
@@ -65,7 +68,11 @@ jobs:
           tag=""
           # What counts as a release name: v0.6.0, or v0.6.0-rc1.
           pattern='^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$'
-          if [ "$EVENT" = "push" ] && [ "$REF_TYPE" = "tag" ]; then
+          dev=false
+          if [ "$EVENT" = "push" ] && [ "$REF_TYPE" = "branch" ] && [ "$REF_NAME" = "dev" ]; then
+            dev=true
+            publish=true
+          elif [ "$EVENT" = "push" ] && [ "$REF_TYPE" = "tag" ]; then
             tag="$REF_NAME"
             publish=true
           elif [ "$EVENT" = "schedule" ] || [ "$EVENT" = "workflow_dispatch" ]; then
@@ -81,7 +88,7 @@ jobs:
           fi
           # Only a release name becomes an image tag. Anything else is dropped completely (not
           # just left unpublished), so an odd tag name never reaches a later step.
-          if [ -n "$tag" ] && ! printf '%s' "$tag" | grep -Eq "$pattern"; then
+          if [ "$dev" != true ] && [ -n "$tag" ] && ! printf '%s' "$tag" | grep -Eq "$pattern"; then
             echo "A tag was pushed that is not a version like v1.2.3, so nothing is published."
             publish=false
             tag=""
@@ -91,9 +98,19 @@ jobs:
           if [ "$GITHUB_REPOSITORY" != "jasonadams1301-web/ShelfSaver" ]; then
             publish=false
           fi
+          # The image names to publish: a release as <version> and "latest", the dev branch as "dev".
+          if [ "$dev" = true ]; then
+            names="$IMAGE:dev"
+          else
+            names="$IMAGE:${tag#v},$IMAGE:latest"
+          fi
+          if [ "$publish" = true ] && [ "$dev" != true ] && [ -z "$tag" ]; then
+            publish=false
+          fi
           {
             echo "tag=$tag"
             echo "version=${tag#v}"
+            echo "names=$names"
             echo "publish=$publish"
             echo "skip=$skip"
           } >> "$GITHUB_OUTPUT"
@@ -168,7 +185,5 @@ jobs:
           context: .
           push: true
           platforms: linux/amd64
-          tags: |
-            ${{ env.IMAGE }}:${{ steps.release.outputs.version }}
-            ${{ env.IMAGE }}:latest
+          tags: ${{ steps.release.outputs.names }}
           cache-from: type=gha

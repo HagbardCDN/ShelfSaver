@@ -67,6 +67,8 @@ These show a fresh install with nothing converted yet, and the folder names are 
   Home when Windows rates a disk or storage array as not healthy. It never changes anything on a
   disk, and it doesn't pause conversions. Not available on Linux or in Docker.
 - Offers logs and status over a read-only MCP connection.
+- Can update itself from Settings, either to releases only or also to test versions from the
+  `dev` branch (see [Branches, test versions and version numbers](#branches-test-versions-and-version-numbers)).
 
 ## Install on Windows
 
@@ -429,6 +431,30 @@ Tests marked `gpu` need a working hardware encoder; they use whichever one this 
 (NVIDIA, AMD or Intel) and are skipped if there is none. The tests also run on Linux
 (`python -m pytest -m "not gpu"`, with `ffmpeg` and `git` installed); the few that check
 Windows-only behaviour, such as exclusive file locks, are skipped there and marked in the code.
+
+### Branches, test versions and version numbers
+
+New features go to the `dev` branch first. When `dev` has been tried and is good, it is merged
+into `main` and released.
+
+- **Releases** are made from `main`, with a GitHub release tagged like `v0.8.4`. Their version is
+  plain: `0.8.4`. Publishing one builds the Docker image as `:0.8.4` and `:latest`.
+- **Test versions** are whatever is on `dev`. Their version is the release they lead up to, plus a
+  build number: `0.8.4.dev1`, `0.8.4.dev2` and so on. Every push to `dev` raises the build number,
+  so each test version is newer than the one before. A push to `dev` also builds the Docker image
+  as `:dev`. No GitHub release is needed for a test version.
+- Versions sort as `0.8.3` < `0.8.4.dev1` < `0.8.4.dev2` < `0.8.4` < `0.8.5.dev1`. A test version
+  comes before the release it leads up to.
+
+**Getting test versions.** In Settings, under Updates, tick **Get test versions from the dev
+branch**. Check for updates then offers the newest of the latest release and the `dev` branch.
+On Windows, Update installs it the same way as a release. Docker users are told to pull `:dev`.
+When the release a test version led up to comes out, the server is offered that release. If you
+untick the box, you stay on the test version you have until the next release, which is offered as
+usual. Nothing is ever downgraded.
+
+**Releasing.** Merge `dev` into `main`, change the version on `main` from `0.8.4.devN` to `0.8.4`,
+and publish a GitHub release tagged `v0.8.4`. Then set `dev` to `0.8.5.dev1` for the next round.
 
 ## Licence
 

@@ -174,6 +174,8 @@ input[type="text"], input[type="password"], select {
 .check { display: flex; gap: 10px; align-items: flex-start; }
 .check input { width: 22px; height: 22px; margin: 2px 0 0; flex: none; }
 .check span { font-weight: 650; }
+.channel { margin: 12px 0; }
+.channel p { margin: 4px 0 0 32px; }
 input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 
 /* cards */

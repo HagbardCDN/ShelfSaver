@@ -1,11 +1,15 @@
 """Updating ShelfSaver from its GitHub releases, only when the owner asks.
 
+Two channels: "stable" offers releases only. "dev" also offers test builds from the dev branch,
+whose versions look like 0.8.4.dev2 and come before the 0.8.4 release they lead up to.
+
 Nothing here runs on its own: GitHub is contacted only when the owner presses Check for updates
 or Update on the Settings page. A Windows copy installed by scripts/install.ps1 can update itself
 by running the new release's installer; Docker, Linux and development copies are only told how.
 """
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -31,6 +35,13 @@ TIMEOUT_SECONDS = 15
 USER_AGENT = f"ShelfSaver/{__version__}"
 
 ZIP_URL = "https://github.com/" + REPO + "/archive/refs/tags/v{version}.zip"
+# The dev channel: the version and newest commit on the dev branch, and that exact commit's files.
+DEV_BRANCH = "dev"
+DEV_VERSION_URL = (f"https://api.github.com/repos/{REPO}/contents/shelfsaver/__init__.py"
+                   f"?ref={DEV_BRANCH}")
+DEV_COMMIT_URL = f"https://api.github.com/repos/{REPO}/commits/{DEV_BRANCH}"
+COMMIT_ZIP_URL = "https://github.com/" + REPO + "/archive/{ref}.zip"
+CHANNELS = ("stable", "dev")
 MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
 CHUNK_BYTES = 1024 * 1024
 
@@ -40,13 +51,26 @@ CHECK_FAILED = "Couldn't check GitHub right now. Try again later."
 class UpdateError(Exception):
     """Something stopped the update; the message is shown to the owner as it is."""
 
-_TAG = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+_TAG = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:\.dev(\d+))?$")
+_COMMIT = re.compile(r"^[0-9a-f]{40}$")
+RELEASE = 10 ** 9  # sorts a release after every dev build of the same number
 
 
-def parse_version(tag: str) -> Optional[tuple[int, int, int]]:
-    """(0, 7, 3) from "v0.7.3" or "0.7.3"; None for anything else."""
+def parse_version(tag: str) -> Optional[tuple[int, int, int, int]]:
+    """A sortable form of "v0.7.3", "0.7.3" or the dev build "0.7.3.dev2"; None for anything else.
+
+    A dev build comes before the release it leads up to: 0.7.3.dev2 < 0.7.3 < 0.7.4.dev1.
+    """
     match = _TAG.match(tag or "")
-    return tuple(int(part) for part in match.groups()) if match else None
+    if not match:
+        return None
+    major, minor, patch, dev = match.groups()
+    return int(major), int(minor), int(patch), RELEASE if dev is None else int(dev)
+
+
+def is_dev_version(version: str) -> bool:
+    parsed = parse_version(version)
+    return parsed is not None and parsed[3] != RELEASE
 
 
 @dataclass
@@ -56,6 +80,7 @@ class CheckResult:
     notes: str = ""
     url: str = ""
     message: str = ""
+    ref: Optional[str] = None  # the dev branch commit to download; None for a release
 
 
 def fetch_json(url: str) -> dict:
@@ -65,23 +90,54 @@ def fetch_json(url: str) -> dict:
         return json.loads(response.read().decode("utf-8"))
 
 
-def check_latest(current: str, fetch_json: Callable[[str], dict] = fetch_json) -> CheckResult:
-    """Ask GitHub for its newest release and compare it with the running version."""
+def _latest_release(fetch_json: Callable[[str], dict]) -> CheckResult:
+    answer = fetch_json(RELEASES_URL)
+    tag = answer.get("tag_name") if isinstance(answer, dict) else None
+    if not isinstance(tag, str) or parse_version(tag) is None or is_dev_version(tag):
+        raise ValueError(f"GitHub's newest release has no usable version: {tag!r}")
+    return CheckResult("newer", version=tag.lstrip("v"), notes=answer.get("body") or "",
+                       url=answer.get("html_url") or "")
+
+
+def _dev_build(fetch_json: Callable[[str], dict]) -> CheckResult:
+    """The newest commit on the dev branch, and the version it says it is."""
+    contents = fetch_json(DEV_VERSION_URL)
+    text = base64.b64decode(contents["content"]).decode("utf-8")
+    match = _VERSION_LINE.search(text)
+    version = match.group(1) if match else None
+    commit = fetch_json(DEV_COMMIT_URL)
+    sha = commit.get("sha")
+    if version is None or parse_version(version) is None or not isinstance(sha, str) \
+            or not _COMMIT.match(sha):
+        raise ValueError(f"The dev branch has no usable version: {version!r} at {sha!r}")
+    message = ((commit.get("commit") or {}).get("message") or "").strip()
+    subject = message.splitlines()[0] if message else ""
+    notes = "A test version from the dev branch." + (f"\n\nNewest change: {subject}" if subject else "")
+    return CheckResult("newer", version=version, notes=notes, url=commit.get("html_url") or "",
+                       ref=sha)
+
+
+def check_latest(current: str, fetch_json: Callable[[str], dict] = fetch_json,
+                 channel: str = "stable") -> CheckResult:
+    """Ask GitHub for the newest version on this channel and compare it with the running one.
+
+    On the dev channel that is the newer of the latest release and the dev branch, so a dev build
+    is followed by the release it led up to.
+    """
     try:
-        answer = fetch_json(RELEASES_URL)
-        tag = answer.get("tag_name") if isinstance(answer, dict) else None
-        latest = parse_version(tag) if isinstance(tag, str) else None
         mine = parse_version(current)
+        if mine is None:
+            raise ValueError(f"The running version is unusable: {current!r}")
+        found = [_latest_release(fetch_json)]
+        if channel == "dev":
+            found.append(_dev_build(fetch_json))
     except Exception as error:  # noqa: BLE001 - any trouble reaching or reading GitHub is the same to the owner
         logger.warning("Couldn't check GitHub for updates: %r", error)
         return CheckResult("failed", message=CHECK_FAILED)
-    if latest is None or mine is None:
-        logger.warning("GitHub's newest release has no usable version: %r", tag)
-        return CheckResult("failed", message=CHECK_FAILED)
-    if latest <= mine:
+    newest = max(found, key=lambda result: parse_version(result.version))
+    if parse_version(newest.version) <= mine:
         return CheckResult("current", version=current)
-    return CheckResult("newer", version=".".join(map(str, latest)),
-                       notes=answer.get("body") or "", url=answer.get("html_url") or "")
+    return newest
 
 
 def install_kind(*, is_windows: bool, prefix: str, program_files: str,
@@ -100,6 +156,8 @@ def install_kind(*, is_windows: bool, prefix: str, program_files: str,
 
 def how_to_update(kind: str, version: str, url: str) -> Optional[str]:
     """How to update by hand, for copies that can't update themselves."""
+    if kind == "docker" and is_dev_version(version):
+        return "Pull the test image: ghcr.io/jasonadams1301-web/shelfsaver:dev"
     if kind == "docker":
         return f"Pull the new image: ghcr.io/jasonadams1301-web/shelfsaver:{version}"
     if kind == "linux":
@@ -185,8 +243,14 @@ def extracted_version(root: Path) -> Optional[str]:
 
 
 def prepare(version: str, update_dir: Path,
-            fetch_stream: Callable[[str], BinaryIO] = fetch_stream) -> Path:
-    """Download and unpack release `version` into update_dir/v<version>; return its top folder."""
+            fetch_stream: Callable[[str], BinaryIO] = fetch_stream,
+            ref: Optional[str] = None) -> Path:
+    """Download and unpack `version` into update_dir/v<version>; return its top folder.
+
+    `ref` is the dev branch commit for a test version; a release is downloaded by its tag.
+    """
+    if ref is not None and not _COMMIT.match(ref):
+        raise UpdateError("The test version on GitHub couldn't be identified.")
     update_dir = Path(update_dir)
     update_dir.mkdir(parents=True, exist_ok=True)
     for old in update_dir.glob("v*"):
@@ -194,7 +258,8 @@ def prepare(version: str, update_dir: Path,
             shutil.rmtree(old, ignore_errors=True)
     archive = update_dir / f"v{version}.zip"
     try:
-        download(ZIP_URL.format(version=version), archive, fetch_stream)
+        url = COMMIT_ZIP_URL.format(ref=ref) if ref else ZIP_URL.format(version=version)
+        download(url, archive, fetch_stream)
         root = extract(archive, update_dir / f"v{version}")
     finally:
         archive.unlink(missing_ok=True)
@@ -250,6 +315,7 @@ class Updater:
         self._lock = threading.Lock()
         self._state = "idle"
         self._version: Optional[str] = None
+        self._ref: Optional[str] = None  # the dev branch commit, when updating to a test version
         self._message: Optional[str] = None
         self._check: Optional[dict] = None
         self._last_result: Optional[dict] = None
@@ -275,11 +341,12 @@ class Updater:
                 self._last_result = None
             return result
 
-    def check(self) -> dict:
-        found = check_latest(self._current, self._fetch_json)
+    def check(self, channel: str = "stable") -> dict:
+        found = check_latest(self._current, self._fetch_json, channel)
         newer = found.status == "newer"
         result = {"status": found.status, "version": found.version, "notes": found.notes,
                   "url": found.url, "message": found.message, "checked_at": self._clock(),
+                  "channel": channel, "ref": found.ref, "dev": bool(newer and found.ref),
                   "can_update": newer and self._kind == "windows",
                   "how": how_to_update(self._kind, found.version, found.url) if newer else None}
         with self._lock:
@@ -287,6 +354,13 @@ class Updater:
             if self._state == "idle":
                 self._message = None
         return result
+
+    def forget_check(self) -> None:
+        """The channel changed, so an earlier check's answer no longer applies."""
+        with self._lock:
+            self._check = None
+            if self._state == "idle":
+                self._message = None
 
     # ---- Owner actions
 
@@ -307,6 +381,7 @@ class Updater:
             was_paused, message = self._worker.pause_state()
             self._was_paused, self._pause_message = was_paused, message
             self._state, self._version, self._message = "pending", check["version"], None
+            self._ref = check.get("ref")
         self._worker.finish_parked_while_paused(True)
         if not was_paused:
             self._worker.pause_after_file()
@@ -358,9 +433,9 @@ class Updater:
             if self._state != "pending" or not self._worker.ready_for_update():
                 return
             self._state = "preparing"
-            version = self._version
+            version, ref = self._version, self._ref
         try:
-            root = prepare(version, self._dir, self._fetch_stream)
+            root = prepare(version, self._dir, self._fetch_stream, ref)
             self._write_state(version)
             self._run_task(root / "scripts" / "install.ps1", self._dir)
         except Exception as error:  # noqa: BLE001 - whatever it was, the update can't go on

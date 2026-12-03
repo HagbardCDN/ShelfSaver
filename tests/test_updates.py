@@ -1,21 +1,83 @@
 """Checking GitHub for a newer release, and updating an installed Windows copy."""
 from __future__ import annotations
 
+import base64
 import subprocess
 import sys
 
 import pytest
 
-from shelfsaver.updates import check_latest, how_to_update, install_kind, parse_version
+from shelfsaver.updates import (check_latest, how_to_update, install_kind, is_dev_version,
+                                parse_version)
 
 
 # ---- versions and the check
 
 def test_versions_parse_and_compare():
-    assert parse_version("v0.7.3") == (0, 7, 3) and parse_version("0.10.0") == (0, 10, 0)
+    assert parse_version("v0.7.3")[:3] == (0, 7, 3) and parse_version("0.10.0")[:3] == (0, 10, 0)
     assert parse_version("v0.7") is None and parse_version("latest") is None
-    assert parse_version("") is None
+    assert parse_version("") is None and parse_version("0.7.3-dev") is None
     assert parse_version("v0.10.0") > parse_version("v0.9.9")
+
+
+def test_a_dev_build_comes_between_the_release_before_and_the_one_it_leads_up_to():
+    order = ["0.8.3", "0.8.4.dev1", "0.8.4.dev2", "0.8.4.dev10", "0.8.4", "0.8.5.dev1"]
+    assert sorted(order, key=parse_version) == order
+    assert is_dev_version("0.8.4.dev2") and not is_dev_version("0.8.4")
+
+
+DEV_SHA = "a" * 40
+
+
+def dev_github(release="v0.8.3", dev="0.8.4.dev2", subject="Add a thing"):
+    """GitHub's answers for the latest release and the dev branch."""
+    def fetch(url):
+        if url.endswith("/releases/latest"):
+            return {"tag_name": release, "body": "Release notes", "html_url": "https://x/rel"}
+        if "/contents/shelfsaver/__init__.py?ref=dev" in url:
+            text = INIT.format(dev).encode()
+            return {"content": base64.b64encode(text).decode()}
+        if url.endswith("/commits/dev"):
+            return {"sha": DEV_SHA, "html_url": "https://x/commit",
+                    "commit": {"message": subject + "\n\nMore words.\n\nCo-Authored-By: x"}}
+        raise AssertionError(url)
+    return fetch
+
+
+def test_the_stable_channel_never_offers_a_dev_build():
+    seen = []
+    fetch = dev_github()
+    r = check_latest("0.8.3", lambda url: seen.append(url) or fetch(url))
+    assert r.status == "current" and all("releases" in url for url in seen)
+
+
+def test_the_dev_channel_offers_the_dev_branch_when_it_is_newer():
+    r = check_latest("0.8.3", dev_github(), channel="dev")
+    assert (r.status, r.version, r.ref, r.url) == ("newer", "0.8.4.dev2", DEV_SHA, "https://x/commit")
+    assert "test version" in r.notes and "Add a thing" in r.notes and "Co-Authored" not in r.notes
+
+
+def test_the_dev_channel_moves_on_to_the_release_a_dev_build_led_up_to():
+    r = check_latest("0.8.4.dev2", dev_github(release="v0.8.4", dev="0.8.4.dev2"), channel="dev")
+    assert (r.status, r.version, r.ref) == ("newer", "0.8.4", None)
+
+
+def test_the_dev_channel_is_current_on_the_newest_dev_build():
+    assert check_latest("0.8.4.dev2", dev_github(), channel="dev").status == "current"
+
+
+def test_leaving_the_dev_channel_keeps_a_dev_build_until_the_next_release():
+    assert check_latest("0.8.4.dev2", dev_github()).status == "current"
+    assert check_latest("0.8.4.dev2", dev_github(release="v0.8.4")).version == "0.8.4"
+
+
+@pytest.mark.parametrize("dev", ["nonsense", "0.8.4-beta"])
+def test_an_unusable_dev_version_fails_the_check(dev):
+    assert check_latest("0.8.3", dev_github(dev=dev), channel="dev").status == "failed"
+
+
+def test_a_dev_tag_is_never_taken_for_a_release():
+    assert check_latest("0.8.3", lambda url: {"tag_name": "v0.8.4.dev1"}).status == "failed"
 
 
 def test_check_finds_a_newer_release():
@@ -114,6 +176,19 @@ def test_prepare_unpacks_and_checks_the_version(tmp_path):
     assert (root / "scripts" / "install.ps1").is_file()
     assert root.parent == tmp_path / "update" / "v0.7.2"
     assert seen == ["https://github.com/jasonadams1301-web/ShelfSaver/archive/refs/tags/v0.7.2.zip"]
+
+
+def test_prepare_downloads_a_dev_build_by_its_commit(tmp_path):
+    seen = []
+    prepare("0.8.4.dev2", tmp_path / "update", serving(make_release_zip("0.8.4.dev2"), seen),
+            ref=DEV_SHA)
+    assert seen == [f"https://github.com/jasonadams1301-web/ShelfSaver/archive/{DEV_SHA}.zip"]
+
+
+def test_prepare_refuses_a_dev_ref_that_is_not_a_commit(tmp_path):
+    with pytest.raises(UpdateError):
+        prepare("0.8.4.dev2", tmp_path / "update", serving(make_release_zip("0.8.4.dev2")),
+                ref="../../evil")
 
 
 def test_prepare_clears_an_older_download(tmp_path):
@@ -248,6 +323,31 @@ def test_start_refuses_on_docker_linux_and_dev(tmp_path, kind):
     assert updater.start()["state"] == "idle"
     updater.tick()
     assert runs == [] and worker.calls == []
+
+
+def test_a_dev_update_installs_the_checked_commit(tmp_path):
+    seen = []
+    updater, runs, _ = make_updater(tmp_path, current="0.8.3", fetch_json=dev_github(),
+                                    stream=serving(make_release_zip("0.8.4.dev2"), seen))
+    result = updater.check("dev")
+    assert result["dev"] is True and result["channel"] == "dev" and result["can_update"]
+    updater.start()
+    updater.tick()
+    assert seen == [f"https://github.com/jasonadams1301-web/ShelfSaver/archive/{DEV_SHA}.zip"]
+    assert len(runs) == 1
+
+
+def test_changing_channel_forgets_the_last_check(tmp_path):
+    updater, runs, _ = make_updater(tmp_path, current="0.8.3", fetch_json=dev_github())
+    updater.check("dev")
+    updater.forget_check()
+    assert updater.status()["check"] is None
+    assert updater.start()["state"] == "idle"
+
+
+def test_docker_is_told_to_pull_the_dev_image_for_a_test_version(tmp_path):
+    updater, _, _ = make_updater(tmp_path, kind="docker", current="0.8.3", fetch_json=dev_github())
+    assert updater.check("dev")["how"].endswith("shelfsaver:dev")
 
 
 def test_start_waits_for_the_file_then_installs(tmp_path):
