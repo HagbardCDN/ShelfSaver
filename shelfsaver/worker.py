@@ -18,6 +18,7 @@ import shutil
 import stat
 import threading
 import time
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -285,7 +286,7 @@ class Worker:
         self._paused = threading.Event()
         self._pause_message: Optional[str] = None
         self._busy = 0  # how many files are under way (guarded by _lock)
-        self._picked: dict[int, int] = {}  # slot -> the file id it is working on (guarded by _lock)
+        self._picked: dict[int, FileRow] = {}  # slot -> the file it is working on (guarded by _lock)
         self._pause_after = False  # pause once the files under way are finished (guarded by _lock)
         self._stop: Optional[threading.Event] = None
         self._next_swap_try: dict[int, float] = {}  # run id -> when a waiting run is next due
@@ -653,7 +654,7 @@ class Worker:
         with self._lock:
             file = self._next_file()
             if file is not None:
-                self._picked[self._slot] = file.id
+                self._picked[self._slot] = file
         if file is None:
             self._set_idle()
             return False
@@ -694,11 +695,16 @@ class Worker:
 
     def _next_file(self) -> Optional[FileRow]:
         """The next queued file on a reachable library that has no swap still pending."""
-        unreachable = [lib.id for lib in self.db.list_libraries()
-                       if not os.path.isdir(ext_path(lib.path))]
+        libraries = self.db.list_libraries()
         others = [f for slot, f in self._picked.items() if slot != self._slot]
+        running = Counter(f.library_id for f in others)
+        # A library at its own limit of files at once waits, like one that can't be reached.
+        skip = [lib.id for lib in libraries
+                if (lib.at_once and running[lib.id] >= lib.at_once)
+                or not os.path.isdir(ext_path(lib.path))]
+        taken = [f.id for f in others]
         while True:
-            file = self.db.next_queued(unreachable, others)
+            file = self.db.next_queued(skip, taken)
             if file is None:
                 return None
             pending = [r for r in self.db.active_runs(SWAP_STATES) if r.file_id == file.id]

@@ -2495,3 +2495,27 @@ def test_a_second_file_needs_its_own_room_on_the_scratch_disk(env):
     t = threading.Thread(target=lambda: result.append(_as_slot(env.worker, 1, env.worker.process_extra)))
     t.start(); t.join()
     assert result == [False] and env.encodes == 0
+
+
+def test_a_library_at_its_own_limit_waits_while_another_library_goes_ahead(env):
+    env.db.set_setting("files_at_once", "3")
+    movies = env.queue_video("big.mkv", seconds=4)
+    other_dir = env.volume / "Media" / "TV"
+    other_dir.mkdir(parents=True)
+    tv = env.db.add_library("TV", str(other_dir), "high", False)
+    path = source_video(other_dir / "episode.mkv")
+    st = os.stat(path)
+    episode = env.db.upsert_file(tv.id, str(path), st.st_size, st.st_mtime, "queued")
+    second_movie = env.queue_video("small.mkv")
+    env.db.update_library(env.library.id, at_once=1)
+
+    env.worker._picked[0] = env.db.get_file(movies.id)  # a Movies file is converting in slot 0
+    env.worker._local.slot = 1
+    picked = env.worker._next_file()
+    assert picked.id == episode.id  # Movies is at its limit of 1, so TV's file goes next
+    env.worker._picked[1] = picked
+    env.worker._local.slot = 2
+    assert env.worker._next_file() is None  # the second movie waits for the first
+
+    env.db.update_library(env.library.id, at_once=0)  # no limit of its own
+    assert env.worker._next_file().id == second_movie.id

@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS libraries (
     english_only INTEGER NOT NULL DEFAULT 0,
     shrink_h265 INTEGER NOT NULL DEFAULT 0,
     remove_commentary INTEGER NOT NULL DEFAULT 0,
+    at_once INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'ok'
 );
 CREATE TABLE IF NOT EXISTS files (
@@ -85,7 +86,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 DEFAULT_SETTINGS = {"holding_enabled": "1"}
 
 LIBRARY_FIELDS = {"name", "path", "level", "english_only", "shrink_h265", "remove_commentary",
-                  "status"}
+                  "status", "at_once"}
 RUN_FIELDS = {
     "state", "step", "started_at", "finished_at", "was_size", "now_size",
     "was_format", "now_format", "now_path", "was_bitrate", "now_bitrate", "why",
@@ -116,6 +117,7 @@ def _library(row: sqlite3.Row) -> Library:
         english_only=bool(row["english_only"]), status=row["status"],
         shrink_h265=bool(row["shrink_h265"]),
         remove_commentary=bool(row["remove_commentary"]),
+        at_once=int(row["at_once"] or 0),
     )
 
 
@@ -173,6 +175,8 @@ class Database:
         if "remove_commentary" not in columns:
             # Off for every library that already exists: nothing is removed unless asked for.
             self._exec("ALTER TABLE libraries ADD COLUMN remove_commentary INTEGER NOT NULL DEFAULT 0")
+        if "at_once" not in columns:
+            self._exec("ALTER TABLE libraries ADD COLUMN at_once INTEGER NOT NULL DEFAULT 0")
 
     def _conn(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)

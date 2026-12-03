@@ -2086,3 +2086,19 @@ def test_settings_offer_a_files_at_once_slider():
     app_js = (STATIC / "app.js").read_text(encoding="utf-8")
     assert "type: 'range', id: 'files-at-once', min: 1, max: most" in app_js
     assert "files_at_once: wanted" in app_js
+
+
+def test_a_library_can_have_its_own_files_at_once_limit(authed, tmp_path):
+    lib = add_library(authed, make_folder(tmp_path, "movies")).json()
+    assert lib["at_once"] == 0  # no limit of its own
+    changed = authed.patch(f"/api/libraries/{lib['id']}", json={"at_once": 2}).json()
+    assert changed["at_once"] == 2
+    for bad in (-1, 5, "2", True):
+        assert authed.patch(f"/api/libraries/{lib['id']}", json={"at_once": bad}).status_code in (400, 422)
+    assert authed.patch(f"/api/libraries/{lib['id']}", json={"at_once": 0}).json()["at_once"] == 0
+
+
+def test_library_options_offer_a_files_at_once_slider():
+    app_js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "type: 'range', id: 'lib-at-once', min: 0, max: 4" in app_js
+    assert "at_once: atOnce.value()" in app_js

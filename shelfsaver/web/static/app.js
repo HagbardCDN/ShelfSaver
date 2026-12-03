@@ -400,6 +400,21 @@
     };
   }
 
+  function atOncePicker(value) {
+    function label(n) { return n === 0 ? 'No limit' : String(n); }
+    var input = el('input', { type: 'range', id: 'lib-at-once', min: 0, max: 4, step: 1, value: value });
+    var shown = el('output', { for: 'lib-at-once', class: 'at-once-value', text: label(value) });
+    input.addEventListener('input', function () { shown.textContent = label(parseInt(input.value, 10)); });
+    return {
+      value: function () { return parseInt(input.value, 10); },
+      row: el('div', { class: 'field-row' },
+        el('label', { class: 'field', for: 'lib-at-once', text: 'Most files converted at once from this library' }),
+        el('div', { class: 'with-button' }, input, shown),
+        el('p', { class: 'muted small', text: 'No limit means this library can use every slot allowed by ' +
+          'Files converted at once in Settings. That setting is always the overall limit.' }))
+    };
+  }
+
   function addLibraryDialog(done) {
     openDialog(function (dialog) {
       var name = el('input', { type: 'text', id: 'lib-name', autocomplete: 'off' });
@@ -1065,10 +1080,11 @@
         var english = englishCheckbox(lib.english_only);
         var commentary = commentaryCheckbox(lib.remove_commentary);
         var shrink = shrinkCheckbox(lib.shrink_h265);
+        var atOnce = atOncePicker(lib.at_once || 0);
         var error = el('p', { class: 'err', role: 'alert', hidden: true });
         var save = el('button', { type: 'submit', class: 'primary', text: 'Save' });
         var form = el('form', { novalidate: true },
-          el('h3', { text: 'Library options' }), levels, english.row, commentary.row, shrink.row,
+          el('h3', { text: 'Library options' }), levels, english.row, commentary.row, shrink.row, atOnce.row,
           el('p', { class: 'muted small', text: 'Changes apply to files that are not converted yet.' }),
           error,
           dialogButtons(
@@ -1092,7 +1108,8 @@
           save.disabled = true;
           api('PATCH', '/api/libraries/' + lib.id, {
             level: levels.value(), english_only: english.input.checked,
-            shrink_h265: shrink.input.checked, remove_commentary: commentary.input.checked
+            shrink_h265: shrink.input.checked, remove_commentary: commentary.input.checked,
+            at_once: atOnce.value()
           })
             .then(function () { dialog.close('saved'); refresh(); }, function (problem) {
               error.hidden = false;
@@ -1110,7 +1127,7 @@
       var shown = function (bytes) { return bytes === null || bytes === undefined ? null : fmtSize(bytes); };
       var figure = function (value, label, kind) { return el('span', { class: kind || null }, el('b', { text: value }), label); };
       var signature = JSON.stringify([lib.id, lib.name, lib.path, lib.status, lib.level, lib.stats,
-        lib.english_only, lib.shrink_h265, lib.remove_commentary, shown(lib.size_bytes), shown(lib.free_bytes)]);
+        lib.english_only, lib.shrink_h265, lib.remove_commentary, lib.at_once, shown(lib.size_bytes), shown(lib.free_bytes)]);
       if (head.getAttribute('data-sig') === signature) return;
       head.setAttribute('data-sig', signature);
       fill(head,
@@ -1608,7 +1625,8 @@
           el('h3', { text: 'Files converted at once' }),
           el('p', { class: 'muted small', text: 'How many files ShelfSaver converts at the same time. ' +
             'More files at once can finish sooner on a strong graphics card, but each file needs room on the ' +
-            'scratch disk and the graphics card is shared. Files already running finish when you lower this.' }),
+            'scratch disk and the graphics card is shared. Files already running finish when you lower this. ' +
+            'Each library can also have its own lower limit in its Options.' }),
           el('div', { class: 'with-button' }, atOnce, atOnceValue),
           atOnceNote),
         el('div', { class: 'setting' },

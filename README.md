@@ -52,6 +52,8 @@ These show a fresh install with nothing converted yet, and the folder names are 
   Settings. Each file needs its own room on the scratch disk and shares the graphics card, so more
   at once only helps a card with encoding power to spare. Lowering it lets files already under way
   finish.
+  Each library can also have its own lower limit in its Options, so for example big movies run one
+  at a time while TV episodes use the other slots.
 - Can keep replaced originals in a holding folder until you clear them.
 - Can remove soundtracks that aren't in your default language (English unless you change it),
   except on dubbed movies. This is off unless you turn it on.
