@@ -377,6 +377,24 @@ def test_an_older_database_gains_the_remembered_status_columns(tmp_path):
     assert Database(path).get_file(1).path == "D:\\b.mkv"
 
 
+def test_an_older_database_gains_the_tracks_column(tmp_path):
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(SCHEMA.replace("    tracks TEXT,\n", ""))
+    conn.execute("INSERT INTO files(library_id, path, size, mtime, status, updated_at)"
+                 " VALUES (1, 'D:\\a.mkv', 5, 1.5, 'skipped', 1.0)")
+    conn.commit()
+    conn.close()
+    db = Database(path)
+    assert db.get_file(1).tracks is None
+    db.upsert_file(1, "D:\\a.mkv", 5, 1.5, "skipped", tracks="[]")
+    assert db.get_file(1).tracks == "[]"
+    db.upsert_file(1, "D:\\a.mkv", 5, 1.5, "skipped")  # a write without tracks keeps them
+    assert db.get_file(1).tracks == "[]"
+    db.record_converted(1, "D:\\a.mkv", 4, 1.5, "hevc", "mkv", None, tracks=None)
+    assert db.get_file(1).tracks is None  # the original's tracks aren't the new file's
+
+
 def test_an_older_database_gains_the_shrink_h265_column_switched_off(tmp_path):
     path = tmp_path / "old.db"
     conn = sqlite3.connect(path)

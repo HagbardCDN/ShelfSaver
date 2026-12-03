@@ -141,6 +141,33 @@
     return track.title ? name + ' (' + track.title + ')' : name;
   }
 
+  var AUDIO_FORMATS = {
+    truehd: 'TrueHD', eac3: 'Dolby Digital Plus', ac3: 'Dolby Digital', dts: 'DTS', aac: 'AAC',
+    flac: 'FLAC', opus: 'Opus', mp3: 'MP3', mp2: 'MP2', vorbis: 'Vorbis', alac: 'ALAC'
+  };
+  var SUBTITLE_FORMATS = {
+    subrip: 'SRT', ass: 'ASS', ssa: 'SSA', mov_text: 'MP4 text', webvtt: 'WebVTT',
+    hdmv_pgs_subtitle: 'PGS', dvd_subtitle: 'VobSub', dvb_subtitle: 'DVB'
+  };
+
+  function trackFormat(track) {
+    var codec = (track.codec || '').toLowerCase();
+    if (!codec) return 'unknown format';
+    if (codec.indexOf('pcm_') === 0) return 'PCM';
+    var names = track.kind === 'subtitle' ? SUBTITLE_FORMATS : AUDIO_FORMATS;
+    return names[codec] || codec.toUpperCase();
+  }
+
+  // One line per track the scan found: language and title, format, and what the file marks it as.
+  function trackLines(tracks) {
+    return tracks.map(function (t) {
+      var marks = [trackFormat(t)];
+      if (t['default']) marks.push('default');
+      if (t.commentary) marks.push('commentary');
+      return el('span', { class: 'sub', text: trackName(t) + ' · ' + marks.join(', ') });
+    });
+  }
+
   // ---- talking to the server
 
   var offlineShown = false;
@@ -555,6 +582,16 @@
         add(grid, [field('Soundtracks', [soundText,
           goneAudio.length ? el('span', { class: 'sub', text: 'Removed: ' + goneAudio.map(trackName).join(', ') }) : null])]);
         add(grid, [field('Subtitles', keptSubs.length ? plural(keptSubs.length, 'subtitle', 'subtitles') + ' kept' : 'None')]);
+      } else if (file.tracks) {
+        // No conversion to describe, so show what the last scan found in the file.
+        var foundAudio = file.tracks.filter(function (t) { return t.kind === 'audio'; });
+        var foundSubs = file.tracks.filter(function (t) { return t.kind === 'subtitle'; });
+        add(grid, [field('Soundtracks', foundAudio.length
+          ? [plural(foundAudio.length, 'soundtrack', 'soundtracks')].concat(trackLines(foundAudio))
+          : 'None', true)]);
+        add(grid, [field('Subtitles', foundSubs.length
+          ? [plural(foundSubs.length, 'subtitle', 'subtitles')].concat(trackLines(foundSubs))
+          : 'None', true)]);
       }
       if (run.convert_seconds !== null && run.convert_seconds !== undefined && row.status === 'converted') {
         add(grid, [field('Conversion time', fmtSpan(run.convert_seconds))]);

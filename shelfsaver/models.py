@@ -38,6 +38,7 @@ class FileRow:
     codec: Optional[str] = None
     container: Optional[str] = None
     resolution: Optional[str] = None
+    tracks: Optional[str] = None  # JSON list of the soundtracks and subtitles the last scan found
     updated_at: float = 0.0
 
 

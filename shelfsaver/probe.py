@@ -187,12 +187,20 @@ def probe(path, ffprobe) -> MediaInfo:
 UNREADABLE = "Couldn't read this file"
 
 
+def _track_record(stream: Stream) -> dict:
+    return {"index": stream.index, "kind": stream.kind, "codec": stream.codec,
+            "language": stream.language, "title": stream.title, "default": stream.is_default,
+            "commentary": stream.is_commentary}
+
+
 def file_details(info: MediaInfo) -> dict:
-    """The codec, container and resolution kept on a file's row."""
+    """The codec, container, resolution and soundtracks and subtitles kept on a file's row."""
+    tracks = [_track_record(s) for s in info.streams if s.kind in ("audio", "subtitle")]
     return {
         "codec": info.video_codec,
         "container": info.ext.lstrip("."),
         "resolution": f"{info.width}x{info.height}" if info.width else None,
+        "tracks": json.dumps(tracks),
     }
 
 

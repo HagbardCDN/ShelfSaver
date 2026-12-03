@@ -1,6 +1,7 @@
 """Library scanning and watching. Every file lives under tmp_path."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import threading
@@ -327,6 +328,16 @@ def test_reevaluate_requeues_a_skipped_file_that_is_now_worth_converting(env):
                        "Already small")
     env.scanner.reevaluate(env.lib.id)
     assert env.status(big) == "queued"
+
+
+def test_a_scan_remembers_the_soundtracks_it_found(env):
+    path = env.root / "multi.mkv"
+    make_video(path, seconds=2, size=SIZE, vcodec="libx265", crf=28,
+               audio=(("eng", "English"), ("spa", "Spanish")))
+    env.scanner.scan_library(env.lib.id)
+    assert env.status(path) == "skipped"
+    tracks = json.loads(env.row(path).tracks)
+    assert [(t["kind"], t["language"]) for t in tracks] == [("audio", "eng"), ("audio", "spa")]
 
 
 def test_english_only_strips_converted_file_with_extra_audio(env):
