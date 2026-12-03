@@ -35,6 +35,7 @@ from ..probe import ProbeError, file_details as probed_details, probe
 from ..languages import clean_language, language_choices, language_name, load_language
 from ..schedule import clean_blackouts, load_blackouts
 from ..system_usage import SystemUsage
+from ..updates import CHANNELS
 from ..worker import _format_name
 
 logger = logging.getLogger(__name__)
@@ -153,6 +154,7 @@ class SettingsPatch(BaseModel):
     holding_enabled: Optional[StrictBool] = None
     blackouts: Optional[list[Any]] = None
     default_language: Optional[str] = None
+    update_channel: Optional[str] = None
 
 
 # ---- path helpers
@@ -553,9 +555,12 @@ def create_app(db, worker, scanner, config, drives: Optional[DriveHealth] = None
         """The update state for the Settings page; a finished update's result is shown once."""
         return need_updater().status(consume=True)
 
+    def update_channel() -> str:
+        return "dev" if db.get_setting("update_channel") == "dev" else "stable"
+
     @api.post("/update/check")
     def update_check():
-        return need_updater().check()
+        return need_updater().check(update_channel())
 
     @api.post("/update/start")
     def update_start():
@@ -903,6 +908,7 @@ def create_app(db, worker, scanner, config, drives: Optional[DriveHealth] = None
             "mcp_token": token,
             "mcp_command": command,
             "version": __version__,
+            "update_channel": update_channel(),
             "install_kind": updater.status()["kind"] if updater is not None else None,
         }
 
@@ -935,6 +941,13 @@ def create_app(db, worker, scanner, config, drives: Optional[DriveHealth] = None
             except OSError:
                 raise _fail(400, "ShelfSaver can't write to that scratch folder.")
             db.set_setting("scratch_dir", scratch)
+        if body.update_channel is not None:
+            if body.update_channel not in CHANNELS:
+                raise _fail(400, "That isn't one of the update choices.")
+            if body.update_channel != update_channel():
+                db.set_setting("update_channel", body.update_channel)
+                if updater is not None:
+                    updater.forget_check()
         if body.holding_enabled is not None:
             db.set_setting("holding_enabled", "1" if body.holding_enabled else "0")
         if blackouts is not None:
@@ -947,6 +960,7 @@ def create_app(db, worker, scanner, config, drives: Optional[DriveHealth] = None
         return {"scratch_dir": scratch_setting(),
                 "holding_enabled": db.get_setting("holding_enabled") == "1",
                 "blackouts": load_blackouts(db.get_setting("blackouts")),
+                "update_channel": update_channel(),
                 **language_json()}
 
     @api.post("/holding/clear")

@@ -1180,6 +1180,17 @@
     });
   }
 
+  function channelChoice(act) {
+    var box = el('input', { type: 'checkbox', id: 'dev-channel', checked: act.channel === 'dev',
+      disabled: !act.idle });
+    box.addEventListener('change', function () { act.setChannel(box.checked ? 'dev' : 'stable'); });
+    return el('div', { class: 'channel' },
+      el('label', { class: 'check', for: 'dev-channel' }, box, el('span', { text: 'Get test versions from the dev branch' })),
+      el('p', { class: 'muted small', text: 'For trying new features before they are released. ' +
+        'Test versions may have bugs. When you turn this off, you stay on the test version ' +
+        'until the release that follows it.' }));
+  }
+
   function drawUpdates(box, update, version, act) {
     var parts = [el('h3', { text: 'Updates' })];
     var result = update.last_result;
@@ -1193,6 +1204,8 @@
     parts.push(el('div', { class: 'update-line' },
       el('span', { text: 'ShelfSaver ' + version }),
       el('button', { type: 'button', text: 'Check for updates', disabled: !idle, onclick: act.check })));
+    act.idle = idle && !update.finishing;
+    parts.push(channelChoice(act));
     if (update.state === 'pending') {
       parts.push(el('p', { text: 'Updating to ' + update.version + (update.waiting_for_room
         ? ' once this file has room on the library drive.'
@@ -1205,7 +1218,7 @@
     } else {
       var c = update.check;
       if (c && c.status === 'newer') {
-        parts.push(el('p', null, el('strong', { text: c.version + ' is available' })));
+        parts.push(el('p', null, el('strong', { text: c.version + (c.dev ? ' (test version)' : '') + ' is available' })));
         if (c.notes) parts.push(el('div', { class: 'notes' }, formatNotes(c.notes)));
         if (c.url && c.url.indexOf('https://github.com/') === 0) {
           parts.push(el('p', { class: 'small' }, el('a', { href: c.url, target: '_blank', rel: 'noopener noreferrer', text: 'See it on GitHub' })));
@@ -1226,7 +1239,7 @@
     fill(box, parts);
   }
 
-  function initUpdates(box, version) {
+  function initUpdates(box, version, channel) {
     var current = { state: 'idle' };
     var wentDown = false, watching = false;
 
@@ -1274,7 +1287,19 @@
           send('/api/update/start');
         }
       },
-      cancel: function () { send('/api/update/cancel'); }
+      cancel: function () { send('/api/update/cancel'); },
+      channel: channel,
+      setChannel: function (next) {
+        api('PATCH', '/api/settings', { update_channel: next }).then(function (saved) {
+          actions.channel = saved.update_channel;
+          load();
+        }, function (problem) {
+          var shown = {};
+          Object.keys(current).forEach(function (key) { shown[key] = current[key]; });
+          shown.message = messageOf(problem);
+          draw(shown);
+        });
+      }
     };
     drawUpdates(box, current, version, actions);
     load();
@@ -1563,7 +1588,7 @@
         var first = !data;
         data = loaded;
         draw();
-        if (first) initUpdates(byId('updates'), data.version);
+        if (first) initUpdates(byId('updates'), data.version, data.update_channel);
       }, function (problem) {
         if (problem.status !== 0) fill(box, el('p', { class: 'err', text: messageOf(problem) }));
       });

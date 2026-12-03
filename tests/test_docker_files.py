@@ -149,3 +149,36 @@ def test_unraid_gpu_device_is_for_intel_or_amd():
 def test_dockerfile_health_check_asks_healthz():
     text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "/healthz" in text.split("HEALTHCHECK", 1)[1]
+
+
+def _release_step_script():
+    text = _workflow_text()
+    step = text.split("name: Work out which release to build", 1)[1]
+    body = step.split("run: |\n", 1)[1].split("\n\n", 1)[0]
+    return "\n".join(line[10:] for line in body.splitlines())
+
+
+@pytest.mark.parametrize("ref_type,ref_name,names,publish", [
+    ("tag", "v0.8.4", "IMG:0.8.4,IMG:latest", "true"),
+    ("branch", "dev", "IMG:dev", "true"),
+    ("branch", "main", "IMG:,IMG:latest", "false"),
+    ("tag", "nightly", "IMG:,IMG:latest", "false"),
+])
+def test_workflow_publishes_releases_as_latest_and_the_dev_branch_as_dev(
+        tmp_path, ref_type, ref_name, names, publish):
+    import shutil
+    import subprocess
+
+    if shutil.which("bash") is None:
+        pytest.skip("needs bash")
+    out = tmp_path / "out"
+    env = {"EVENT": "push", "REF_TYPE": ref_type, "REF_NAME": ref_name, "IMAGE": "IMG",
+           "GITHUB_OUTPUT": str(out), "GITHUB_REPOSITORY": "jasonadams1301-web/ShelfSaver",
+           "PATH": "/usr/bin:/bin"}
+    subprocess.run(["bash", "-c", _release_step_script()], env=env, check=True, cwd=tmp_path)
+    got = dict(line.split("=", 1) for line in out.read_text().splitlines())
+    assert (got["names"], got["publish"]) == (names, publish)
+
+
+def test_workflow_runs_for_pushes_to_the_dev_branch():
+    assert "branches: [dev]" in _workflow_text()

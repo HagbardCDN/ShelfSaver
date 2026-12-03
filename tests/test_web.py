@@ -1868,9 +1868,12 @@ class StubUpdater:
         return {"state": "pending", "version": "0.7.2", "message": None, "check": None,
                 "last_result": None, "kind": "windows"}
 
-    def check(self):
-        self.calls.append("check")
+    def check(self, channel="stable"):
+        self.calls.append("check" if channel == "stable" else ("check", channel))
         return {"status": "newer", "version": "0.7.2"}
+
+    def forget_check(self):
+        self.calls.append("forget_check")
 
     def start(self):
         self.calls.append("start")
@@ -1934,6 +1937,34 @@ def test_resume_cancels_a_pending_update(updated):
 def test_settings_say_what_kind_of_copy_this_is(updated):
     c, _ = updated
     assert c.get("/api/settings").json()["install_kind"] == "windows"
+
+
+def test_the_dev_channel_is_off_until_chosen_and_then_used_by_the_check(updated):
+    c, calls = updated
+    assert c.get("/api/settings").json()["update_channel"] == "stable"
+    saved = c.patch("/api/settings", json={"update_channel": "dev"}).json()
+    assert saved["update_channel"] == "dev" and "forget_check" in calls
+    assert c.get("/api/settings").json()["update_channel"] == "dev"
+    c.post("/api/update/check")
+    assert calls[-1] == ("check", "dev")
+    calls.clear()
+    c.patch("/api/settings", json={"update_channel": "dev"})  # no change, so the check is kept
+    assert "forget_check" not in calls
+    c.patch("/api/settings", json={"update_channel": "stable"})
+    c.post("/api/update/check")
+    assert calls[-1] == "check"
+
+
+def test_an_unknown_update_channel_is_refused(updated):
+    c, _ = updated
+    assert c.patch("/api/settings", json={"update_channel": "nightly"}).status_code == 400
+    assert c.get("/api/settings").json()["update_channel"] == "stable"
+
+
+def test_settings_offer_the_dev_channel():
+    app_js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "'Get test versions from the dev branch'" in app_js
+    assert "update_channel: next" in app_js
 
 
 def test_update_routes_are_404_without_an_updater(authed):
