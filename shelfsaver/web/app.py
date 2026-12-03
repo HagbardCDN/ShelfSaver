@@ -31,6 +31,7 @@ from ..db import ensure_mcp_token
 from ..drive_health import DriveHealth
 from ..mcp_server import McpGate, build_mcp, mcp_transport_security
 from ..models import IGNORED_REASON
+from ..probe import ProbeError, file_details as probed_details, probe
 from ..languages import clean_language, language_choices, language_name, load_language
 from ..schedule import clean_blackouts, load_blackouts
 from ..system_usage import SystemUsage
@@ -47,6 +48,8 @@ LEVELS = ("low", "medium", "high")
 ACTIVE_RUN_STATES = ("running", "swapping", "waiting_in_use")
 MAX_PAGE = 500
 HISTORY_KINDS = {"conversions": "run", "scans": "file"}
+# Rows whose file is on disk and not being worked on, so reading its tracks is safe.
+TRACKS_READABLE = ("queued", "skipped", "converted", "failed")
 HELD_CACHE_SECONDS = 30.0
 STATIC_DIR = Path(__file__).parent / "static"
 PAGES = {"/": "index.html", "/library": "library.html", "/queue": "queue.html",
@@ -665,7 +668,21 @@ def create_app(db, worker, scanner, config, drives: Optional[DriveHealth] = None
             run["tracks"] = _parsed(run.pop("tracks_json", None))
             run["checks"] = _parsed(run.pop("checks_json", None))
             runs.append(run)
-        return {"file": details["file"], "runs": runs}
+        file = dict(details["file"])
+        tracks = file.pop("tracks", None)
+        if tracks is None and file["status"] in TRACKS_READABLE:
+            tracks = read_tracks(file["id"], file["path"])
+        file["tracks"] = _parsed(tracks)
+        return {"file": file, "runs": runs}
+
+    def read_tracks(file_id: int, path: str) -> Optional[str]:
+        """Files scanned before their tracks were kept get them the first time they're opened."""
+        try:
+            tracks = probed_details(probe(swap.ext_path(path), config.ffprobe))["tracks"]
+        except ProbeError:
+            return None
+        db.set_file_tracks(file_id, tracks)
+        return tracks
 
     @api.post("/files/{file_id}/retry")
     def retry(file_id: int):

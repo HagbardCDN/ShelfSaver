@@ -146,7 +146,12 @@ def build_mcp(db, worker, config, drives=None) -> MCPServer:
                     run[key] = None
             run["log_tail"] = (run.get("log_tail") or "")[-LOG_TAIL_CHARS:]
             runs.append(run)
-        return {"file": details["file"], "runs": runs}
+        file = dict(details["file"])
+        try:
+            file["tracks"] = json.loads(file["tracks"]) if file.get("tracks") else None
+        except ValueError:
+            file["tracks"] = None
+        return {"file": file, "runs": runs}
 
     @server.tool()
     async def get_status() -> dict:

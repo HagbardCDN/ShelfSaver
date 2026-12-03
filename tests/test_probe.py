@@ -1,8 +1,9 @@
+import json
 import subprocess
 
 import pytest
 
-from shelfsaver.probe import ProbeError, parse_probe, probe
+from shelfsaver.probe import ProbeError, file_details, parse_probe, probe
 from tests.helpers import make_unreadable_subtitle_video, make_video
 
 
@@ -40,6 +41,16 @@ def test_probe_marks_audio_default_and_title(tmp_path):
     audio = [s for s in probe(p, "ffprobe").streams if s.kind == "audio"]
     assert [s.title for s in audio] == ["Main", "French Dub"]
     assert audio[0].is_default
+
+
+def test_file_details_list_the_soundtracks_and_subtitles(tmp_path):
+    p = make_video(tmp_path / "t.mkv", audio=[("eng", "Main"), ("fre", "French Dub")],
+                   subs=[("eng", "Full")])
+    tracks = json.loads(file_details(probe(p, "ffprobe"))["tracks"])
+    assert [(t["kind"], t["language"], t["title"]) for t in tracks] == [
+        ("audio", "eng", "Main"), ("audio", "fre", "French Dub"), ("subtitle", "eng", "Full")]
+    assert tracks[0]["codec"] == "aac" and tracks[0]["default"] is True
+    assert tracks[1]["commentary"] is False
 
 
 def test_probe_detects_interlaced(tmp_path):

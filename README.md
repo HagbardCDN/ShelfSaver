@@ -3,7 +3,8 @@
 ShelfSaver watches the video folders you choose and shrinks the files that are worth
 shrinking by converting them to H.265 on your graphics card (NVIDIA, AMD or Intel). It checks every new file
 (length, tracks, plays from start to finish, meaningfully smaller) before it replaces the
-original, and it never removes anything you did not agree to.
+original, and it never removes anything you did not agree to. A file that only has soundtracks
+removed just has to come out smaller, since nothing else in it changes.
 
 You use it from a web page, and it runs on:
 
@@ -43,7 +44,8 @@ These show a fresh install with nothing converted yet, and the folder names are 
 - Treats each folder you add as a library, and picks up new files as they arrive.
 - Decides for each video whether converting it is worthwhile, and skips the rest.
 - Has one setting for how hard to compress: Low, Medium or High.
-- Shows each library's space saved, plus every file's old and new size and format.
+- Shows each library's space saved, plus every file's old and new size and format, and the
+  soundtracks and subtitles found in it.
 - Builds new files on a scratch disk you choose, and swaps them in once they pass the checks.
 - Runs 24/7 unless you add blackout times, when no new files start.
 - Can keep replaced originals in a holding folder until you clear them.

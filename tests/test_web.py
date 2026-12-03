@@ -599,6 +599,17 @@ def test_system_use_reports_each_number(authed, monkeypatch):
     assert authed.get("/api/system").json() == {"cpu": 12, "gpu": None, "ram": 34}
 
 
+def test_file_details_read_the_tracks_of_a_file_scanned_before_they_were_kept(authed, parts,
+                                                                             tmp_path):
+    db, *_ = parts
+    lib = db.add_library("Movies", str(tmp_path / "movies"), "medium", False)
+    path = make_video(tmp_path / "movies" / "Film.mkv", audio=[("eng", "Main"), ("spa", None)])
+    f = db.upsert_file(lib.id, str(path), path.stat().st_size, 1.0, "skipped", "Already small")
+    tracks = authed.get(f"/api/files/{f.id}").json()["file"]["tracks"]
+    assert [(t["kind"], t["language"]) for t in tracks] == [("audio", "eng"), ("audio", "spa")]
+    assert json.loads(db.get_file(f.id).tracks) == tracks  # kept, so it's read only once
+
+
 def test_file_details_hides_internal_fields(authed, parts, tmp_path):
     db, *_ = parts
     lib, f, run = seed_run(db, tmp_path)
@@ -608,6 +619,18 @@ def test_file_details_hides_internal_fields(authed, parts, tmp_path):
     assert body["runs"][0]["checks"] == {"length": True}
     assert "swap_json" not in body["runs"][0]
     assert authed.get("/api/files/9999").status_code == 404
+
+
+def test_file_details_show_the_tracks_a_scan_found(authed, parts, tmp_path):
+    db, *_ = parts
+    lib = db.add_library("Movies", str(tmp_path / "movies"), "medium", False)
+    found = [{"index": 1, "kind": "audio", "codec": "truehd", "language": "eng", "title": None,
+              "default": True, "commentary": False}]
+    f = db.upsert_file(lib.id, str(tmp_path / "movies" / "Film.mkv"), 500, 1.0, "skipped",
+                       "Already H.265", tracks=json.dumps(found))
+    assert authed.get(f"/api/files/{f.id}").json()["file"]["tracks"] == found
+    plain = db.upsert_file(lib.id, str(tmp_path / "movies" / "Old.mkv"), 500, 1.0, "skipped")
+    assert authed.get(f"/api/files/{plain.id}").json()["file"]["tracks"] is None
 
 
 def test_file_details_include_what_ffmpeg_said(authed, parts, tmp_path):

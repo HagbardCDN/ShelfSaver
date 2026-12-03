@@ -1180,8 +1180,9 @@ class Worker:
             details = file_details(probe(ext_path(plan.final), self.config.ffprobe))
         except ProbeError as exc:
             logger.warning("Could not inspect the finished file %s: %s", plan.final, exc)
+            # The tracks the original had are not the new file's, so none are claimed.
             details = {"codec": file.codec, "container": Path(plan.final).suffix.lstrip("."),
-                       "resolution": file.resolution}
+                       "resolution": file.resolution, "tracks": None}
         self.db.record_converted(file.id, plan.final, size, mtime, **details)
 
     # ---- Startup ----

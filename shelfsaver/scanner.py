@@ -13,11 +13,12 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import swap
-from .decide import DOLBY_VISION, TRIED_REASONS, decide
+from .decide import DOLBY_VISION, STRIP_WHY, TRIED_REASONS, decide
 from .languages import load_language
 from .models import IGNORED_REASON, FileRow, Library
 from .probe import UNREADABLE, ProbeError, file_details, probe
 from .swap import ext_path
+from .verify import REASONS
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +30,7 @@ OWNED_STATUSES = frozenset({"working", "waiting_in_use"})
 OWNED_RUN_STATES = ("swapping", "waiting_in_use")
 READ_ONLY_ATTRIBUTE = 0x1  # FILE_ATTRIBUTE_READONLY
 
+NOT_ENOUGH = REASONS["smaller"]
 STABLE_SECONDS = 60.0
 PENDING_INTERVAL = 15.0
 FULL_INTERVAL = 6 * 3600.0
@@ -341,6 +343,8 @@ class Scanner:
             self.reevaluate(library.id)  # its settings may have changed while it was away
         if not self._stopping():
             self._recheck_dolby_vision(library)
+        if not self._stopping():
+            self._retry_small_audio_removals(library)
         if self._stopping() or problems or not self._reachable(library):
             return
         for key, row in rows.items():
@@ -399,6 +403,19 @@ class Scanner:
                 continue  # nothing can change for a converted file without track removal
             if not self._process(library, row.path, self.db.get_file(row.id), force=True):
                 self._add_pending(row.path)
+
+    def _retry_small_audio_removals(self, library: Library) -> None:
+        """Once per library: removing soundtracks once had to save 10% like a conversion, so
+        files whose removal saved less were skipped. Those are decided again."""
+        key = f"audio_removal_retried:{library.id}"
+        if self.db.get_setting(key):
+            return
+        for row in self.db.skipped_after_last_run(library.id, NOT_ENOUGH, STRIP_WHY):
+            if self._stopping():
+                return  # not marked done, so it carries on after the next start
+            if not self._process(library, row.path, row, force=True):
+                self._add_pending(row.path)
+        self.db.set_setting(key, "1")
 
     def _recheck_dolby_vision(self, library: Library) -> None:
         """Once per library: Dolby Vision files were once skipped whole, before their extra audio

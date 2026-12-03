@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS files (
     codec TEXT,
     container TEXT,
     resolution TEXT,
+    tracks TEXT,
     was_status TEXT,
     was_reason TEXT,
     updated_at REAL NOT NULL
@@ -163,7 +164,7 @@ class Database:
         if "convert_seconds" not in columns:
             self._exec("ALTER TABLE runs ADD COLUMN convert_seconds REAL")
         columns = {row["name"] for row in self._query("PRAGMA table_info(files)")}
-        for column in ("was_status", "was_reason"):
+        for column in ("was_status", "was_reason", "tracks"):
             if column not in columns:
                 self._exec(f"ALTER TABLE files ADD COLUMN {column} TEXT")
         columns = {row["name"] for row in self._query("PRAGMA table_info(libraries)")}
@@ -303,18 +304,20 @@ class Database:
         self, library_id: int, path: str, size: int, mtime: float, status: str,
         reason: Optional[str] = None, codec: Optional[str] = None,
         container: Optional[str] = None, resolution: Optional[str] = None,
+        tracks: Optional[str] = None,
     ) -> FileRow:
         self._exec(
             "INSERT INTO files(library_id, path, size, mtime, status, reason, codec,"
-            " container, resolution, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?) "
+            " container, resolution, tracks, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(path) DO UPDATE SET library_id=excluded.library_id,"
             " size=excluded.size, mtime=excluded.mtime, status=excluded.status,"
             " reason=excluded.reason, codec=COALESCE(excluded.codec, codec),"
             " container=COALESCE(excluded.container, container),"
             " resolution=COALESCE(excluded.resolution, resolution),"
+            " tracks=COALESCE(excluded.tracks, tracks),"
             " updated_at=excluded.updated_at",
             (library_id, path, size, mtime, status, reason, codec, container,
-             resolution, time.time()),
+             resolution, tracks, time.time()),
         )
         return self.get_file_by_path(path)
 
@@ -322,6 +325,7 @@ class Database:
         self, library_id: int, path: str, size: int, mtime: float, status: str,
         reason: Optional[str] = None, codec: Optional[str] = None,
         container: Optional[str] = None, resolution: Optional[str] = None,
+        tracks: Optional[str] = None,
     ) -> bool:
         """Like upsert_file, but one statement that changes nothing a worker owns.
 
@@ -329,15 +333,16 @@ class Database:
         """
         cur = self._exec(
             "INSERT INTO files(library_id, path, size, mtime, status, reason, codec,"
-            " container, resolution, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?) "
+            " container, resolution, tracks, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(path) DO UPDATE SET library_id=excluded.library_id,"
             " size=excluded.size, mtime=excluded.mtime, status=excluded.status,"
             " reason=excluded.reason, codec=COALESCE(excluded.codec, codec),"
             " container=COALESCE(excluded.container, container),"
             " resolution=COALESCE(excluded.resolution, resolution),"
+            " tracks=COALESCE(excluded.tracks, tracks),"
             " updated_at=excluded.updated_at WHERE " + NOT_OWNED,
             (library_id, path, size, mtime, status, reason, codec, container,
-             resolution, time.time()),
+             resolution, tracks, time.time()),
         )
         return cur.rowcount > 0
 
@@ -381,17 +386,30 @@ class Database:
     def claim_file(
         self, id: int, expected_size: int, expected_mtime: float, size: int, mtime: float,
         codec: Optional[str] = None, container: Optional[str] = None,
-        resolution: Optional[str] = None,
+        resolution: Optional[str] = None, tracks: Optional[str] = None,
     ) -> bool:
         """Mark a queued row as working, only if it is still queued and unchanged."""
         cur = self._exec(
             "UPDATE files SET status='working', reason=NULL, size=?, mtime=?,"
             " codec=COALESCE(?, codec), container=COALESCE(?, container),"
-            " resolution=COALESCE(?, resolution), updated_at=?"
+            " resolution=COALESCE(?, resolution), tracks=COALESCE(?, tracks), updated_at=?"
             " WHERE id=? AND status='queued' AND size=? AND mtime=?",
-            (size, mtime, codec, container, resolution, time.time(), id,
+            (size, mtime, codec, container, resolution, tracks, time.time(), id,
              expected_size, expected_mtime))
         return cur.rowcount > 0
+
+    def skipped_after_last_run(self, library_id: int, reason: str, why: str) -> list[FileRow]:
+        """Files skipped for `reason` whose newest run was started with `why`."""
+        rows = self._query(
+            "SELECT * FROM files f WHERE f.library_id=? AND f.status='skipped' AND f.reason=?"
+            " AND (SELECT r.why FROM runs r WHERE r.file_id=f.id"
+            "      ORDER BY r.started_at DESC, r.id DESC LIMIT 1)=?",
+            (library_id, reason, why))
+        return [_file(row) for row in rows]
+
+    def set_file_tracks(self, id: int, tracks: str) -> None:
+        """Fill in the tracks of a row that has none yet, leaving everything else as it is."""
+        self._exec("UPDATE files SET tracks=? WHERE id=? AND tracks IS NULL", (tracks, id))
 
     def get_file(self, id: int) -> Optional[FileRow]:
         rows = self._query("SELECT * FROM files WHERE id=?", (id,))
@@ -449,7 +467,7 @@ class Database:
 
     def record_converted(
         self, id: int, path: str, size: int, mtime: float, codec: Optional[str],
-        container: Optional[str], resolution: Optional[str],
+        container: Optional[str], resolution: Optional[str], tracks: Optional[str] = None,
     ) -> None:
         """Point a file's row at its new version. Any other row for that path is replaced."""
         conn = self._conn()
@@ -457,8 +475,8 @@ class Database:
             conn.execute("DELETE FROM files WHERE path=? AND id<>?", (path, id))
             conn.execute(
                 "UPDATE files SET path=?, size=?, mtime=?, status='converted', reason=NULL,"
-                " codec=?, container=?, resolution=?, updated_at=? WHERE id=?",
-                (path, size, mtime, codec, container, resolution, time.time(), id),
+                " codec=?, container=?, resolution=?, tracks=?, updated_at=? WHERE id=?",
+                (path, size, mtime, codec, container, resolution, tracks, time.time(), id),
             )
 
     def requeue(self, ids: Iterable[int]) -> None:
