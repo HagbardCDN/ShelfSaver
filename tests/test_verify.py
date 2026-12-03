@@ -721,3 +721,26 @@ def test_the_graphics_card_check_passes_files_but_only_the_cpu_fails_them(pair, 
     monkeypatch.setattr(v, "_plays", card_works)
     assert verify_output(*pair, decode_args=("-hwaccel", "cuda")).passed
     assert calls == [("-hwaccel", "cuda")]  # the card's pass is enough
+
+
+def _info_with(*streams):
+    from shelfsaver.models import MediaInfo, Stream
+    return MediaInfo(path="x.mkv", size=1, duration=10.0, ext=".mkv", video_codec="hevc",
+                     width=1920, height=1080, video_bitrate=None, bit_depth=8,
+                     color_transfer=None, color_primaries=None, colorspace=None,
+                     field_order=None, dolby_vision=False,
+                     streams=tuple(Stream(i, kind, codec) for i, (kind, codec) in enumerate(streams)))
+
+
+def test_a_file_without_packet_heavy_tracks_is_read_once():
+    from shelfsaver.verify import _scan_groups
+    info = _info_with(("video", "hevc"), ("audio", "dts"), ("audio", "ac3"),
+                      ("subtitle", "hdmv_pgs_subtitle"), ("subtitle", "subrip"))
+    assert _scan_groups(info, [0, 1, 3, 4]) is None
+
+
+def test_packet_heavy_tracks_get_their_own_scan_and_the_rest_are_grouped():
+    from shelfsaver.verify import _scan_groups
+    info = _info_with(("video", "hevc"), ("audio", "truehd"), ("audio", "truehd"),
+                      ("audio", "ac3"), ("subtitle", "subrip"), ("subtitle", "subrip"))
+    assert _scan_groups(info, [0, 1, 3, 4, 5]) == [1, "v", "s", 3]  # removed TrueHD isn't read

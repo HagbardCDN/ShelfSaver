@@ -120,6 +120,29 @@ def _source_cut_short(source: MediaInfo, spans: dict, pairs) -> bool:
     return _falls_short(span, source.duration - start)
 
 
+# Soundtracks with over a thousand packets a second. Listing their packets is what makes a
+# scan slow, so each gets its own ffprobe; every ffprobe reads the whole file, so the rest are
+# listed together.
+def _packet_heavy(stream) -> bool:
+    codec = (stream.codec or "").lower()
+    return codec in ("truehd", "mlp") or codec.startswith("pcm_")
+
+
+def _scan_groups(info: MediaInfo, wanted) -> Optional[list]:
+    """What each ffprobe should list (`-select_streams` specifiers), or None for one ffprobe
+    listing the whole file, which is quickest when nothing in it is packet-heavy."""
+    if not any(_packet_heavy(st) for st in info.streams):
+        return None
+    chosen = [st for st in info.streams if st.index in set(wanted)]
+    groups: list = [st.index for st in chosen if _packet_heavy(st)]
+    light = [st for st in chosen if not _packet_heavy(st)]
+    for kind, spec in (("video", "v"), ("subtitle", "s")):
+        if any(st.kind == kind for st in light):
+            groups.append(spec)
+    groups += [st.index for st in light if st.kind not in ("video", "subtitle")]
+    return groups
+
+
 def _stream_lengths_ok(source: MediaInfo, output: MediaInfo, out_path, decision,
                        ffprobe, should_stop, on_progress=None):
     """True/False, or None when stopped. Raises `_SourceCutShort` for a cut-short original.
@@ -131,11 +154,10 @@ def _stream_lengths_ok(source: MediaInfo, output: MediaInfo, out_path, decision,
     pairs = _kept_pairs(source, output, decision)
     if pairs is None:
         return False
-    # Both files are read at the same time, each stream by its own ffprobe. Only the kept
-    # streams of the original are needed; every stream of the new file is read, so an error
-    # anywhere in it is seen.
-    kept_src = [s for s, _ in pairs]
-    every_out = [st.index for st in output.streams] or None
+    # Both files are read at the same time. Only the kept streams of the original are needed;
+    # every stream of the new file is read, so an error anywhere in it is seen.
+    kept_src = _scan_groups(source, [s for s, _ in pairs])
+    every_out = _scan_groups(output, [st.index for st in output.streams])
     fractions = [0.0, 0.0]
 
     def half(side: int):

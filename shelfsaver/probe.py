@@ -225,9 +225,10 @@ def scan_streams(path, ffprobe, should_stop=lambda: False, strict=True,
     should_stop() turns true. With a `duration`, `on_progress` hears how far through the
     file the scan is (0 to 1).
 
-    `streams` limits the scan to those stream indexes, each read by its own ffprobe at the
-    same time. Listing packets is what takes the time (a TrueHD soundtrack has over a thousand
-    a second), so this is much faster than one ffprobe listing every stream in turn.
+    `streams` splits the scan: one ffprobe for each entry, all at the same time, where an
+    entry is a stream index or a `-select_streams` specifier such as "s". Listing packets is
+    what takes the time (a TrueHD soundtrack has over a thousand a second), so giving such a
+    stream its own ffprobe is much faster; but each ffprobe reads the whole file.
     """
     if streams is None:
         return _scan(path, ffprobe, should_stop, strict, duration, on_progress, None)
