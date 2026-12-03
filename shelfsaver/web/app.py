@@ -157,6 +157,7 @@ class SettingsPatch(BaseModel):
     default_language: Optional[str] = None
     update_channel: Optional[str] = None
     files_at_once: Optional[StrictInt] = None
+    check_on_gpu: Optional[StrictBool] = None
 
 
 # ---- path helpers
@@ -924,6 +925,7 @@ def create_app(db, worker, scanner, config, drives: Optional[DriveHealth] = None
             "update_channel": update_channel(),
             "files_at_once": files_at_once(),
             "max_at_once": MAX_AT_ONCE,
+            "check_on_gpu": db.get_setting("check_on_gpu") == "1",
             "install_kind": updater.status()["kind"] if updater is not None else None,
         }
 
@@ -967,6 +969,8 @@ def create_app(db, worker, scanner, config, drives: Optional[DriveHealth] = None
             if not 1 <= body.files_at_once <= MAX_AT_ONCE:
                 raise _fail(400, f"Files at once must be from 1 to {MAX_AT_ONCE}.")
             db.set_setting("files_at_once", str(body.files_at_once))
+        if body.check_on_gpu is not None:
+            db.set_setting("check_on_gpu", "1" if body.check_on_gpu else "0")
         if body.holding_enabled is not None:
             db.set_setting("holding_enabled", "1" if body.holding_enabled else "0")
         if blackouts is not None:
@@ -981,6 +985,7 @@ def create_app(db, worker, scanner, config, drives: Optional[DriveHealth] = None
                 "blackouts": load_blackouts(db.get_setting("blackouts")),
                 "update_channel": update_channel(),
                 "files_at_once": files_at_once(),
+                "check_on_gpu": db.get_setting("check_on_gpu") == "1",
                 **language_json()}
 
     @api.post("/holding/clear")

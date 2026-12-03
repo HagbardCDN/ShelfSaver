@@ -2533,3 +2533,19 @@ def test_the_playback_check_shows_its_own_step_and_progress(env):
     env.worker.process_one()
     assert env.status() == "converted"
     assert any(step == "Checking playback" and pct is not None for step, pct in seen)
+
+
+def test_the_playback_check_uses_the_graphics_card_only_when_asked(env):
+    seen = []
+    real = worker_module.verify_output
+
+    def verify(*a, **k):
+        seen.append(list(k.get("decode_args") or []))
+        return real(*a, **k)
+    env.monkeypatch.setattr(worker_module, "verify_output", verify)
+    env.queue_video("one.mkv")
+    env.worker.process_one()
+    env.db.set_setting("check_on_gpu", "1")
+    env.queue_video("two.mkv")
+    env.worker.process_one()
+    assert seen[0] == [] and seen[1] == env.worker.encoder.decode_args()

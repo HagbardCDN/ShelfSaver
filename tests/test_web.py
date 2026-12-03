@@ -2102,3 +2102,16 @@ def test_library_options_offer_a_files_at_once_slider():
     app_js = (STATIC / "app.js").read_text(encoding="utf-8")
     assert "type: 'range', id: 'lib-at-once', min: 0, max: 4" in app_js
     assert "at_once: atOnce.value()" in app_js
+
+
+def test_the_graphics_card_check_is_off_until_turned_on(authed):
+    assert authed.get("/api/settings").json()["check_on_gpu"] is False
+    assert authed.patch("/api/settings", json={"check_on_gpu": True}).json()["check_on_gpu"] is True
+    assert authed.get("/api/settings").json()["check_on_gpu"] is True
+    assert authed.patch("/api/settings", json={"check_on_gpu": "yes"}).status_code in (400, 422)
+
+
+def test_settings_offer_the_graphics_card_check():
+    app_js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "'Check new files on the graphics card'" in app_js
+    assert "check_on_gpu: gpuBox.checked" in app_js

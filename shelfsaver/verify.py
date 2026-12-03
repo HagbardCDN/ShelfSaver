@@ -181,11 +181,10 @@ def _read_progress(stream, duration: float, on_progress, on_rate) -> None:
             continue
 
 
-def _plays(output: Path, video_index: int, ffmpeg, should_stop: Callable[[], bool],
-           duration: float = 0.0, on_progress=None, on_rate=None):
-    """Decode the whole file. Returns (True, False, or None when stopped) and what FFmpeg said."""
-    cmd = [str(ffmpeg), "-v", "error", "-nostats", "-progress", "pipe:1", "-i", str(output),
-           "-map", f"0:{video_index}", "-map", "0:a?", "-f", "null", "-"]
+def _ffmpeg_pass(args: list, ffmpeg, should_stop: Callable[[], bool], duration: float = 0.0,
+                 on_progress=None, on_rate=None):
+    """Run FFmpeg once over a file. Returns (True, False, or None when stopped) and what it said."""
+    cmd = [str(ffmpeg), "-v", "error", "-nostats", "-progress", "pipe:1", *[str(a) for a in args]]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -237,13 +236,75 @@ def _plays(output: Path, video_index: int, ffmpeg, should_stop: Callable[[], boo
     return proc.returncode == 0 and not said, said
 
 
+def _plays(output: Path, video_index: int, ffmpeg, should_stop: Callable[[], bool],
+           duration: float = 0.0, on_progress=None, on_rate=None, decode_args=()):
+    """Decode the whole file. Returns (True, False, or None when stopped) and what FFmpeg said."""
+    return _ffmpeg_pass([*decode_args, "-i", output, "-map", f"0:{video_index}", "-map", "0:a?",
+                         "-f", "null", "-"], ffmpeg, should_stop, duration, on_progress, on_rate)
+
+
+def _video_hash(path: Path, video_index: int, hash_file: Path, ffmpeg, should_stop,
+                duration: float, on_progress, on_rate, decode_audio: bool = False):
+    """A fingerprint of the main video's packets, read without decoding them. With
+    `decode_audio` the soundtracks are decoded on the way, which is the playback check for
+    them. Returns (True, False, or None when stopped, what FFmpeg said, the fingerprint)."""
+    args = ["-i", path, "-map", f"0:{video_index}", "-c:v", "copy"]
+    if decode_audio:
+        args += ["-map", "0:a?", "-c:a", "pcm_s32le"]
+    args += ["-f", "streamhash", "-hash", "md5", "-y", hash_file]
+    result, said = _ffmpeg_pass(args, ffmpeg, should_stop, duration, on_progress, on_rate)
+    fingerprint = None
+    if result:
+        try:
+            for line in Path(hash_file).read_text(encoding="ascii", errors="replace").splitlines():
+                if line.startswith("0,v,"):
+                    fingerprint = line.split("=", 1)[-1].strip()
+        except OSError:
+            pass
+        finally:
+            Path(hash_file).unlink(missing_ok=True)
+    return result, said, fingerprint
+
+
+def _half(on_progress, second: bool):
+    if on_progress is None:
+        return None
+    return lambda fraction: on_progress(0.5 * fraction + (0.5 if second else 0.0))
+
+
+def _copied_video_matches(source: MediaInfo, output: Path, out_info: MediaInfo, ffmpeg,
+                          should_stop, on_progress, on_rate):
+    """For a file whose picture was copied: the video packets are the same as the original's,
+    and the kept soundtracks decode. Much faster than decoding a large picture. Returns
+    (True when proven, False when the soundtracks failed, None when stopped or not proven) and
+    what FFmpeg said."""
+    sv, ov = _main_video(source), _main_video(out_info)
+    duration = out_info.duration or source.duration
+    folder = Path(output).parent
+    result, said, original = _video_hash(source.path, sv.index, folder / "original.hash", ffmpeg,
+                                         should_stop, duration, _half(on_progress, False), on_rate)
+    if result is None or not result or original is None:
+        return None, said
+    result, said, new = _video_hash(Path(output), ov.index, folder / "new.hash", ffmpeg,
+                                    should_stop, duration, _half(on_progress, True), on_rate,
+                                    decode_audio=True)
+    if result is None:
+        return None, ""
+    if not result:
+        return False, said
+    return (True, "") if new is not None and new == original else (None, "")
+
+
 def verify_output(source: MediaInfo, output, decision: Decision, ffmpeg, ffprobe,
                   should_stop: Callable[[], bool] = lambda: False,
                   on_stage: Optional[Callable[[str], None]] = None,
                   on_progress: Optional[Callable[[float], None]] = None,
-                  on_rate=None) -> VerifyResult:
+                  on_rate=None, decode_args=()) -> VerifyResult:
     """Run the checks. `on_stage` hears when the playback check starts, the long part, which
-    then reports through `on_progress` (0 to 1) and `on_rate` (fps, speed)."""
+    then reports through `on_progress` (0 to 1) and `on_rate` (fps, speed).
+
+    `decode_args` decode the picture on the graphics card. Only a pass is taken from it: a file
+    it fails is checked again on the CPU, which has the final say."""
     checks = {name: False for name in CHECKS}
     try:
         out = probe(output, ffprobe)
@@ -277,8 +338,23 @@ def verify_output(source: MediaInfo, output, decision: Decision, ffmpeg, ffprobe
     video = _main_video(out)
     if on_stage is not None:
         on_stage(PLAYBACK_STEP)
-    result, said = _plays(Path(output), video.index, ffmpeg, should_stop,
-                          out.duration or source.duration, on_progress, on_rate)
+    duration = out.duration or source.duration
+    result = None
+    if decision.action == "strip_only":
+        # The picture was copied: proving its packets unchanged replaces decoding it. If that
+        # can't be proven, the full playback check below still runs.
+        result, said = _copied_video_matches(source, Path(output), out, ffmpeg, should_stop,
+                                             on_progress, on_rate)
+        if result is None and should_stop():
+            return VerifyResult(False, checks, "Stopped")
+    if result is None and decode_args:
+        result, said = _plays(Path(output), video.index, ffmpeg, should_stop, duration,
+                              on_progress, on_rate, decode_args)
+        if result is False:
+            result = None  # the CPU decides
+    if result is None:
+        result, said = _plays(Path(output), video.index, ffmpeg, should_stop, duration,
+                              on_progress, on_rate)
     if result is None:
         return VerifyResult(False, checks, "Stopped")
     checks["plays"] = result

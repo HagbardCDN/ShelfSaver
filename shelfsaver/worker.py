@@ -519,6 +519,12 @@ class Worker:
         self._set_status("working", job.file.path, step)
         self.db.update_run(job.run.id, step=step)
 
+    def _check_decode_args(self, job: _Job) -> list:
+        """Decode on the graphics card for the playback check, when Settings ask for it."""
+        if self.db.get_setting("check_on_gpu") != "1" or job.encoder is None:
+            return []
+        return job.encoder.decode_args()
+
     def _on_progress(self, fraction: float) -> None:
         with self._lock:
             status = self._slot_status[self._slot]
@@ -953,7 +959,8 @@ class Worker:
         verdict = verify_output(source_info, job.output, job.decision, self.config.ffmpeg,
                                 self.config.ffprobe, self._should_stop,
                                 on_stage=lambda step: self._begin_step(job, step),
-                                on_progress=self._on_progress, on_rate=self._on_rate)
+                                on_progress=self._on_progress, on_rate=self._on_rate,
+                                decode_args=self._check_decode_args(job))
         if verdict.log:
             job.log_tail = f"{job.log_tail.rstrip()}\n\nPlayback check:\n{verdict.log}"
         self.db.update_run(job.run.id, checks_json=json.dumps(verdict.checks),

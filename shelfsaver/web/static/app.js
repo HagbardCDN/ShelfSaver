@@ -1569,6 +1569,21 @@
         });
       });
 
+      var gpuNote = el('p', { class: 'small', role: 'status' });
+      var gpuBox = el('input', { type: 'checkbox', id: 'check-on-gpu', checked: data.check_on_gpu });
+      gpuBox.addEventListener('change', function () {
+        api('PATCH', '/api/settings', { check_on_gpu: gpuBox.checked }).then(function (saved) {
+          gpuBox.checked = saved.check_on_gpu;
+          gpuNote.className = 'small ok';
+          gpuNote.textContent = saved.check_on_gpu ? 'Saved. New files are played through on the graphics card first.'
+            : 'Saved. New files are played through on the CPU.';
+        }, function (problem) {
+          gpuBox.checked = !gpuBox.checked;
+          gpuNote.className = 'small err';
+          gpuNote.textContent = messageOf(problem);
+        });
+      });
+
       var schedule = el('div', { class: 'setting' });
       drawSchedule(schedule);
       var drives = el('div', { class: 'setting', id: 'drive-health' });
@@ -1629,6 +1644,16 @@
             'Each library can also have its own lower limit in its Options.' }),
           el('div', { class: 'with-button' }, atOnce, atOnceValue),
           atOnceNote),
+        el('div', { class: 'setting' },
+          el('h3', { text: 'Playback check' }),
+          el('p', { class: 'muted small', text: 'Before a new file replaces the original, ShelfSaver plays it ' +
+            'all the way through to make sure nothing in it is broken. On the graphics card this is much ' +
+            'faster for large 4K files. A file the card finds a problem with is checked again on the CPU, ' +
+            'so no file fails because of the card. Files that only had soundtracks removed are checked ' +
+            'quickly either way, because their picture is compared with the original instead.' }),
+          el('label', { class: 'check', for: 'check-on-gpu' }, gpuBox,
+            el('span', { text: 'Check new files on the graphics card' })),
+          gpuNote),
         el('div', { class: 'setting' },
           el('h3', { text: 'Holding folder' }),
           el('p', { class: 'muted small', text: 'When on, replaced originals wait in a holding folder until you clear it, so you can be sure the new files are good.' }),
