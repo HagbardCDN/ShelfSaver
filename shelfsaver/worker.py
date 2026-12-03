@@ -951,7 +951,9 @@ class Worker:
         except ProbeError as exc:
             raise _RunFailed("The copy on the scratch disk could not be read") from exc
         verdict = verify_output(source_info, job.output, job.decision, self.config.ffmpeg,
-                                self.config.ffprobe, self._should_stop)
+                                self.config.ffprobe, self._should_stop,
+                                on_stage=lambda step: self._begin_step(job, step),
+                                on_progress=self._on_progress, on_rate=self._on_rate)
         if verdict.log:
             job.log_tail = f"{job.log_tail.rstrip()}\n\nPlayback check:\n{verdict.log}"
         self.db.update_run(job.run.id, checks_json=json.dumps(verdict.checks),

@@ -98,8 +98,14 @@ HELD_VOLUMES = "held_volumes"
 QUEUE_ORDER = "size DESC, id"  # biggest first, as they save the most
 RUNLESS_HISTORY_STATUSES = ("skipped", "failed", "missing", "waiting_in_use")
 # What a run's row in the history says: a run a restart ended is not a failure of the file.
+# An earlier run of a file that was tried again shows how that run ended, not the file's status
+# now, or a file being converted again would be listed twice as converting.
 _RUN_ROW_STATUS = (
     "CASE WHEN r.state='interrupted' AND (f.id IS NULL OR f.status='failed') THEN 'interrupted'"
+    " WHEN f.id IS NOT NULL AND EXISTS (SELECT 1 FROM runs newer"
+    "  WHERE newer.file_id=r.file_id AND newer.id>r.id) THEN"
+    "  CASE r.state WHEN 'done' THEN 'converted' WHEN 'not_worth_it' THEN 'skipped'"
+    "  ELSE r.state END"
     " WHEN f.id IS NOT NULL THEN f.status ELSE r.state END"
 )
 

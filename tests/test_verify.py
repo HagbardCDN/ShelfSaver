@@ -270,6 +270,7 @@ def test_silent_decode_failure_names_the_exit_code(tmp_path, monkeypatch):
     class Quiet:
         returncode = 3
         stderr = io.BytesIO(b"")
+        stdout = io.BytesIO(b"")
 
         def poll(self):
             return 3
@@ -573,6 +574,7 @@ def _decode(monkeypatch, said: bytes, code: int, path="a.mkv"):
     class Finished:
         returncode = code
         stderr = io.BytesIO(said)
+        stdout = io.BytesIO(b"")
 
         def poll(self):
             return code
@@ -639,3 +641,13 @@ def test_a_tagged_transfer_changed_to_bt709_still_fails(tmp_path):
     src = dataclasses.replace(_src(tmp_path), color_transfer="smpte170m")
     out = dataclasses.replace(probe(_out(tmp_path), "ffprobe"), color_transfer="bt709")
     assert not v._tracks_ok(src, out, convert())
+
+
+def test_the_playback_check_says_it_has_started_and_how_far_it_has_got(pair):
+    stages, progress, rates = [], [], []
+    r = verify_output(*pair, on_stage=stages.append, on_progress=progress.append,
+                      on_rate=lambda fps, speed: rates.append(speed))
+    assert r.passed
+    assert stages == ["Checking playback"]
+    assert progress and progress == sorted(progress) and 0.9 <= progress[-1] <= 1.0
+    assert rates

@@ -2519,3 +2519,17 @@ def test_a_library_at_its_own_limit_waits_while_another_library_goes_ahead(env):
 
     env.db.update_library(env.library.id, at_once=0)  # no limit of its own
     assert env.worker._next_file().id == second_movie.id
+
+
+def test_the_playback_check_shows_its_own_step_and_progress(env):
+    env.queue_video()
+    seen = []
+    real_set = env.worker._on_progress
+
+    def watch(fraction):
+        real_set(fraction)
+        seen.append((env.worker.status()["step"], env.worker.status()["percent"]))
+    env.monkeypatch.setattr(env.worker, "_on_progress", watch)
+    env.worker.process_one()
+    assert env.status() == "converted"
+    assert any(step == "Checking playback" and pct is not None for step, pct in seen)

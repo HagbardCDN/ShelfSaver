@@ -5,7 +5,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Optional
 
 from .jobobject import kill_with_app
 from .models import Decision, MediaInfo, VerifyResult
@@ -25,6 +25,7 @@ REASONS = {
     "smaller": "Would not save enough",
     "plays": "New file failed the playback check",
 }
+PLAYBACK_STEP = "Checking playback"
 LOST_DOLBY_VISION = "New file lost the Dolby Vision picture"
 SOURCE_CUT_SHORT ="The original seems to be cut short, so it was left alone"
 
@@ -163,13 +164,31 @@ def _smaller_ok(source: MediaInfo, output: MediaInfo, decision: Decision) -> boo
     return output.size <= source.size * (1 - least)
 
 
-def _plays(output: Path, video_index: int, ffmpeg, should_stop: Callable[[], bool]):
+def _read_progress(stream, duration: float, on_progress, on_rate) -> None:
+    """Follow FFmpeg's -progress lines and report how far the decode has got."""
+    fps = None
+    for raw in iter(stream.readline, b""):
+        key, _, value = raw.decode("ascii", "replace").strip().partition("=")
+        try:
+            if key == "fps":
+                fps = float(value) or None
+            elif key == "speed" and on_rate is not None:
+                speed = float(value.rstrip("x")) if value not in ("", "N/A") else None
+                on_rate(fps, speed)
+            elif key == "out_time_us" and on_progress is not None and duration > 0:
+                on_progress(max(0.0, min(1.0, int(value) / 1_000_000 / duration)))
+        except ValueError:
+            continue
+
+
+def _plays(output: Path, video_index: int, ffmpeg, should_stop: Callable[[], bool],
+           duration: float = 0.0, on_progress=None, on_rate=None):
     """Decode the whole file. Returns (True, False, or None when stopped) and what FFmpeg said."""
-    cmd = [str(ffmpeg), "-v", "error", "-i", str(output),
+    cmd = [str(ffmpeg), "-v", "error", "-nostats", "-progress", "pipe:1", "-i", str(output),
            "-map", f"0:{video_index}", "-map", "0:a?", "-f", "null", "-"]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, creationflags=flags)
     except OSError as exc:
         return False, f"FFmpeg could not start: {exc}"
@@ -186,6 +205,9 @@ def _plays(output: Path, video_index: int, ffmpeg, should_stop: Callable[[], boo
 
     reader = threading.Thread(target=drain, daemon=True)
     reader.start()
+    progress = threading.Thread(target=_read_progress, daemon=True,
+                                args=(proc.stdout, duration or 0.0, on_progress, on_rate))
+    progress.start()
     stopped = False
     try:
         while True:
@@ -204,7 +226,9 @@ def _plays(output: Path, video_index: int, ffmpeg, should_stop: Callable[[], boo
                 proc.kill()
         proc.wait()
         reader.join(timeout=5)
+        progress.join(timeout=5)
         proc.stderr.close()
+        proc.stdout.close()
     if stopped:
         return None, ""
     said = seen.decode("utf-8", "replace").replace("\r\n", "\n").strip()
@@ -214,7 +238,12 @@ def _plays(output: Path, video_index: int, ffmpeg, should_stop: Callable[[], boo
 
 
 def verify_output(source: MediaInfo, output, decision: Decision, ffmpeg, ffprobe,
-                  should_stop: Callable[[], bool] = lambda: False) -> VerifyResult:
+                  should_stop: Callable[[], bool] = lambda: False,
+                  on_stage: Optional[Callable[[str], None]] = None,
+                  on_progress: Optional[Callable[[float], None]] = None,
+                  on_rate=None) -> VerifyResult:
+    """Run the checks. `on_stage` hears when the playback check starts, the long part, which
+    then reports through `on_progress` (0 to 1) and `on_rate` (fps, speed)."""
     checks = {name: False for name in CHECKS}
     try:
         out = probe(output, ffprobe)
@@ -246,7 +275,10 @@ def verify_output(source: MediaInfo, output, decision: Decision, ffmpeg, ffprobe
         return VerifyResult(False, checks, REASONS["smaller"], not_worth_it=True)
 
     video = _main_video(out)
-    result, said = _plays(Path(output), video.index, ffmpeg, should_stop)
+    if on_stage is not None:
+        on_stage(PLAYBACK_STEP)
+    result, said = _plays(Path(output), video.index, ffmpeg, should_stop,
+                          out.duration or source.duration, on_progress, on_rate)
     if result is None:
         return VerifyResult(False, checks, "Stopped")
     checks["plays"] = result
