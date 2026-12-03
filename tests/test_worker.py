@@ -294,7 +294,8 @@ def test_nothing_queued_returns_false_and_is_idle(env):
     assert env.worker.process_one() is False
     assert env.worker.status() == {"state": "idle", "file": None, "step": None, "percent": None,
                                    "eta_seconds": None, "fps": None, "speed": None,
-                                   "message": None, "blackout_until": None, "pausing": False}
+                                   "message": None, "blackout_until": None, "pausing": False,
+                                   "jobs": []}
 
 
 def test_holding_off_replaces_without_keeping_a_copy(env):
@@ -2406,3 +2407,91 @@ def test_pause_asked_for_during_a_file_counts_as_paused(env):
     env.worker._file_started()
     env.worker.pause_after_file()
     assert env.worker.pause_state() == (True, None)
+
+
+# ---- several files at once
+
+def _as_slot(worker, slot, fn):
+    worker._local.slot = slot
+    return fn()
+
+
+def test_files_at_once_defaults_to_one_and_is_kept_in_range(env):
+    assert env.worker.files_at_once() == 1
+    for stored, used in (("3", 3), ("9", worker_module.MAX_AT_ONCE), ("0", 1), ("lots", 1)):
+        env.db.set_setting("files_at_once", stored)
+        assert env.worker.files_at_once() == used
+
+
+def test_a_helper_slot_stays_idle_until_the_setting_allows_it(env):
+    env.queue_video()
+    result = []
+    t = threading.Thread(target=lambda: result.append(_as_slot(env.worker, 1, env.worker.process_extra)))
+    t.start(); t.join()
+    assert result == [False] and env.encodes == 0 and env.status() == "queued"
+
+
+def test_two_slots_convert_two_different_files_at_the_same_time(env):
+    env.db.set_setting("files_at_once", "2")
+    first = env.queue_video("one.mkv")
+    second = env.queue_video("two.mkv")
+    both_running = threading.Barrier(2, timeout=20)
+    seen = []
+
+    def encode(cmd, duration, on_progress, should_stop, **_):
+        seen.append(cmd[-1])
+        both_running.wait()  # only passes when both files are converting together
+        make_video(Path(cmd[-1]), vcodec="libx265", crf=35, seconds=2, size=SIZE)
+        on_progress(1.0)
+        return EncodeResult(0, False, "")
+    env.use_encode(encode)
+
+    results = {}
+    threads = [threading.Thread(target=lambda n=n, fn=fn: results.__setitem__(n, _as_slot(env.worker, n, fn)))
+               for n, fn in ((0, env.worker.process_one), (1, env.worker.process_extra))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+    assert results == {0: True, 1: True}
+    assert len(seen) == 2
+    assert env.status(first.id) == "converted" and env.status(second.id) == "converted"
+    assert env.worker.status()["state"] == "idle" and env.worker._busy == 0
+
+
+def test_status_lists_every_file_under_way(env):
+    env.db.set_setting("files_at_once", "2")
+    env.queue_video("one.mkv")
+    env.queue_video("two.mkv")
+    both_running = threading.Barrier(3, timeout=20)
+    release = threading.Event()
+
+    def encode(cmd, duration, on_progress, should_stop, **_):
+        on_progress(0.5)
+        both_running.wait()
+        release.wait(20)
+        make_video(Path(cmd[-1]), vcodec="libx265", crf=35, seconds=2, size=SIZE)
+        on_progress(1.0)
+        return EncodeResult(0, False, "")
+    env.use_encode(encode)
+    threads = [threading.Thread(target=lambda n=n, fn=fn: _as_slot(env.worker, n, fn))
+               for n, fn in ((0, env.worker.process_one), (1, env.worker.process_extra))]
+    for t in threads:
+        t.start()
+    both_running.wait()
+    status = env.worker.status()
+    release.set()
+    for t in threads:
+        t.join(timeout=60)
+    assert status["state"] == "working"
+    assert sorted(Path(j["file"]).name for j in status["jobs"]) == ["one.mkv", "two.mkv"]
+
+
+def test_a_second_file_needs_its_own_room_on_the_scratch_disk(env):
+    env.db.set_setting("files_at_once", "2")
+    env.queue_video("one.mkv")
+    env.worker._reserved[0] = env.free["scratch"]  # another slot holds all the room
+    result = []
+    t = threading.Thread(target=lambda: result.append(_as_slot(env.worker, 1, env.worker.process_extra)))
+    t.start(); t.join()
+    assert result == [False] and env.encodes == 0

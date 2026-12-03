@@ -848,27 +848,43 @@
     byId('shelf-back').textContent = saved > 0 ? fmtSize(saved) + ' given back' : '';
   }
 
+  function jobParts(job) {
+    var known = job.percent !== null && job.percent !== undefined;
+    var bar = el('div', { class: 'bar' + (known ? '' : ' unknown'), role: 'progressbar',
+      'aria-label': 'Progress', 'aria-valuemin': 0, 'aria-valuemax': 100,
+      'aria-valuenow': known ? Math.round(job.percent) : null },
+      el('i', { style: known ? 'width:' + Math.min(100, job.percent) + '%' : null }));
+    var line = known ? Math.round(job.percent) + '%' +
+      (job.eta_seconds !== null && job.eta_seconds !== undefined ? ' · ' + fmtLeft(job.eta_seconds) : '')
+      : 'Getting started…';
+    var rate = fmtSpeed(job.fps, job.speed);
+    if (rate) line += ' · ' + rate;
+    return { title: (job.step || 'Working') + ': ' + basenameOfStatus(job), bar: bar, line: line };
+  }
+
   function drawNow(box, status) {
     var worker = status.worker || {};
     var update = status.update;
-    var title, line = null, bar = null;
+    var title, line = null, bar = null, extra = null;
     var scanning = scanLine(status.scanner);
+    var jobs = (worker.jobs || []).filter(function (j) { return j.file; });
     if (worker.state === 'working' && worker.file) {
-      title = (worker.step || 'Working') + ': ' + basenameOfStatus(worker);
-      var known = worker.percent !== null && worker.percent !== undefined;
-      bar = el('div', { class: 'bar' + (known ? '' : ' unknown'), role: 'progressbar',
-        'aria-label': 'Progress', 'aria-valuemin': 0, 'aria-valuemax': 100,
-        'aria-valuenow': known ? Math.round(worker.percent) : null },
-        el('i', { style: known ? 'width:' + Math.min(100, worker.percent) + '%' : null }));
-      line = known ? Math.round(worker.percent) + '%' +
-        (worker.eta_seconds !== null && worker.eta_seconds !== undefined ? ' · ' + fmtLeft(worker.eta_seconds) : '')
-        : 'Getting started…';
-      var rate = fmtSpeed(worker.fps, worker.speed);
-      if (rate) line += ' · ' + rate;
+      var waiting = '';
       if (worker.pausing) {
-        line += update && update.state === 'pending'
-          ? ' · Updating to ' + update.version + ' once this file is finished'
-          : ' · Pausing once this file is finished';
+        var once = jobs.length > 1 ? ' once these files are finished' : ' once this file is finished';
+        waiting = (update && update.state === 'pending' ? 'Updating to ' + update.version : 'Pausing') + once;
+      }
+      if (jobs.length > 1) {
+        title = 'Converting ' + jobs.length + ' files at once';
+        line = waiting || null;
+        extra = jobs.map(function (job) {
+          var p = jobParts(job);
+          return el('div', { class: 'now-job' }, el('div', { class: 'small', text: p.title }), p.bar,
+            el('div', { class: 'muted small', text: p.line }));
+        });
+      } else {
+        var p = jobParts(worker);
+        title = p.title; bar = p.bar; line = p.line + (waiting ? ' · ' + waiting : '');
       }
     } else if (update && update.state !== 'idle') {
       title = 'Updating to ' + update.version;
@@ -896,10 +912,11 @@
         scanning = null;
       }
     }
-    var signature = JSON.stringify([title, line, scanning, worker.percent, worker.fps, worker.speed]);
+    var signature = JSON.stringify([title, line, scanning, worker.percent, worker.fps, worker.speed,
+      jobs.map(function (j) { return [j.file, j.step, j.percent, j.fps, j.speed, j.eta_seconds]; })]);
     if (box.getAttribute('data-sig') === signature) return;
     box.setAttribute('data-sig', signature);
-    fill(box, el('div', { class: 'now-title', text: title }), bar, el('div', { class: 'muted small', text: line }),
+    fill(box, el('div', { class: 'now-title', text: title }), bar, line ? el('div', { class: 'muted small', text: line }) : null, extra,
       scanning ? el('div', { class: 'muted small', text: scanning }) : null);
   }
 
@@ -1512,6 +1529,29 @@
         });
       } });
 
+      var most = data.max_at_once || 4;
+      var atOnceNote = el('p', { class: 'small', role: 'status' });
+      var atOnceValue = el('output', { for: 'files-at-once', class: 'at-once-value', text: String(data.files_at_once || 1) });
+      var atOnce = el('input', { type: 'range', id: 'files-at-once', min: 1, max: most, step: 1,
+        value: data.files_at_once || 1 });
+      atOnce.addEventListener('input', function () { atOnceValue.textContent = atOnce.value; });
+      atOnce.addEventListener('change', function () {
+        var wanted = parseInt(atOnce.value, 10);
+        api('PATCH', '/api/settings', { files_at_once: wanted }).then(function (saved) {
+          data.files_at_once = saved.files_at_once;
+          atOnce.value = saved.files_at_once;
+          atOnceValue.textContent = String(saved.files_at_once);
+          atOnceNote.className = 'small ok';
+          atOnceNote.textContent = saved.files_at_once === 1 ? 'Saved. One file is converted at a time.'
+            : 'Saved. Up to ' + saved.files_at_once + ' files are converted at the same time.';
+        }, function (problem) {
+          atOnce.value = data.files_at_once || 1;
+          atOnceValue.textContent = atOnce.value;
+          atOnceNote.className = 'small err';
+          atOnceNote.textContent = messageOf(problem);
+        });
+      });
+
       var schedule = el('div', { class: 'setting' });
       drawSchedule(schedule);
       var drives = el('div', { class: 'setting', id: 'drive-health' });
@@ -1556,7 +1596,7 @@
       fill(box,
         el('div', { class: 'setting' },
           el('h3', { text: 'Scratch disk' }),
-          el('p', { class: 'muted small', text: 'A drive with plenty of free space where ShelfSaver works on one file at a time. It must not be inside a library.' }),
+          el('p', { class: 'muted small', text: 'A drive with plenty of free space where ShelfSaver works on its files. It must not be inside a library.' }),
           el('label', { class: 'field', for: 'scratch', text: 'Folder' }),
           el('div', { class: 'with-button' }, scratch,
             el('button', { type: 'button', text: 'Browse', onclick: function () {
@@ -1564,6 +1604,13 @@
             } }),
             el('button', { type: 'button', class: 'primary', text: 'Save', onclick: function () { saveScratch(scratch.value); } })),
           scratchNote),
+        el('div', { class: 'setting' },
+          el('h3', { text: 'Files converted at once' }),
+          el('p', { class: 'muted small', text: 'How many files ShelfSaver converts at the same time. ' +
+            'More files at once can finish sooner on a strong graphics card, but each file needs room on the ' +
+            'scratch disk and the graphics card is shared. Files already running finish when you lower this.' }),
+          el('div', { class: 'with-button' }, atOnce, atOnceValue),
+          atOnceNote),
         el('div', { class: 'setting' },
           el('h3', { text: 'Holding folder' }),
           el('p', { class: 'muted small', text: 'When on, replaced originals wait in a holding folder until you clear it, so you can be sure the new files are good.' }),

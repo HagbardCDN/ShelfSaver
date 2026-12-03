@@ -21,7 +21,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Respons
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, StrictBool
+from pydantic import BaseModel, StrictBool, StrictInt
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -36,7 +36,7 @@ from ..languages import clean_language, language_choices, language_name, load_la
 from ..schedule import clean_blackouts, load_blackouts
 from ..system_usage import SystemUsage
 from ..updates import CHANNELS
-from ..worker import _format_name
+from ..worker import MAX_AT_ONCE, _format_name
 
 logger = logging.getLogger(__name__)
 
@@ -155,6 +155,7 @@ class SettingsPatch(BaseModel):
     blackouts: Optional[list[Any]] = None
     default_language: Optional[str] = None
     update_channel: Optional[str] = None
+    files_at_once: Optional[StrictInt] = None
 
 
 # ---- path helpers
@@ -555,6 +556,12 @@ def create_app(db, worker, scanner, config, drives: Optional[DriveHealth] = None
         """The update state for the Settings page; a finished update's result is shown once."""
         return need_updater().status(consume=True)
 
+    def files_at_once() -> int:
+        try:
+            return max(1, min(MAX_AT_ONCE, int(db.get_setting("files_at_once") or 1)))
+        except ValueError:
+            return 1
+
     def update_channel() -> str:
         return "dev" if db.get_setting("update_channel") == "dev" else "stable"
 
@@ -909,6 +916,8 @@ def create_app(db, worker, scanner, config, drives: Optional[DriveHealth] = None
             "mcp_command": command,
             "version": __version__,
             "update_channel": update_channel(),
+            "files_at_once": files_at_once(),
+            "max_at_once": MAX_AT_ONCE,
             "install_kind": updater.status()["kind"] if updater is not None else None,
         }
 
@@ -948,6 +957,10 @@ def create_app(db, worker, scanner, config, drives: Optional[DriveHealth] = None
                 db.set_setting("update_channel", body.update_channel)
                 if updater is not None:
                     updater.forget_check()
+        if body.files_at_once is not None:
+            if not 1 <= body.files_at_once <= MAX_AT_ONCE:
+                raise _fail(400, f"Files at once must be from 1 to {MAX_AT_ONCE}.")
+            db.set_setting("files_at_once", str(body.files_at_once))
         if body.holding_enabled is not None:
             db.set_setting("holding_enabled", "1" if body.holding_enabled else "0")
         if blackouts is not None:
@@ -961,6 +974,7 @@ def create_app(db, worker, scanner, config, drives: Optional[DriveHealth] = None
                 "holding_enabled": db.get_setting("holding_enabled") == "1",
                 "blackouts": load_blackouts(db.get_setting("blackouts")),
                 "update_channel": update_channel(),
+                "files_at_once": files_at_once(),
                 **language_json()}
 
     @api.post("/holding/clear")

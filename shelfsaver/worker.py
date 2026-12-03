@@ -62,6 +62,9 @@ SPACE_RESERVE_BYTES = 5 * GB
 COPY_CHUNK_BYTES = 8 * 1024 * 1024
 IN_USE_RETRY_SECONDS = 600
 IDLE_WAIT_SECONDS = 1.0
+MAX_AT_ONCE = 4  # the most files the "files at once" setting allows to convert side by side
+NO_ROOM_TO_WAIT = ("Not enough room on the library drive, and another finished file is already "
+                   "waiting for it, so this will start again later")
 BLOCKED_WAIT_SECONDS = 30.0
 ENCODER_FAILURE_LIMIT = 3
 
@@ -257,6 +260,7 @@ class _Job:
     temp: Optional[Path] = None
     log_tail: str = ""
     swap_saved: bool = False
+    encoder: Optional[Encoder] = None  # fixed when the file starts, whatever the others use
 
 
 class Worker:
@@ -269,12 +273,20 @@ class Worker:
         self.encoders = EncoderChoice(config, lambda enc: encoder_works(config.ffmpeg, enc))
         self.encoder: Optional[Encoder] = self.encoders.current()
         self._lock = threading.Lock()  # guards everything status() and retry() touch
-        self._status = self._idle_fields()
-        self._step_started = 0.0
+        # Up to MAX_AT_ONCE files convert side by side, one per slot. Slot 0 is the main loop:
+        # it also places finished files and retries swaps. Each thread knows its slot.
+        self._local = threading.local()
+        self._slot_status: dict[int, dict] = {0: self._idle_fields()}
+        self._slot_started: dict[int, float] = {0: 0.0}
+        self._reserved: dict[int, int] = {}  # slot -> scratch bytes its file may still need
+        self._encoder_lock = threading.Lock()  # one slot at a time looks for an encoder
+        # Finished files are copied to their library and swapped in one at a time.
+        self._place_lock = threading.RLock()
         self._paused = threading.Event()
         self._pause_message: Optional[str] = None
-        self._busy = False  # a file is under way (guarded by _lock)
-        self._pause_after = False  # pause once the file under way is finished (guarded by _lock)
+        self._busy = 0  # how many files are under way (guarded by _lock)
+        self._picked: dict[int, int] = {}  # slot -> the file id it is working on (guarded by _lock)
+        self._pause_after = False  # pause once the files under way are finished (guarded by _lock)
         self._stop: Optional[threading.Event] = None
         self._next_swap_try: dict[int, float] = {}  # run id -> when a waiting run is next due
         self._next_locked_try: dict[int, float] = {}  # file id -> when a locked file is next due
@@ -288,9 +300,19 @@ class Worker:
 
     # ---- Controls and status, safe to call from any thread ----
 
+    @property
+    def _slot(self) -> int:
+        return getattr(self._local, "slot", 0)
+
     def status(self) -> dict:
+        """The main slot's state, or the first converting slot's, plus every file under way."""
         with self._lock:
-            current = dict(self._status)
+            slots = sorted(self._slot_status)
+            working = [dict(self._slot_status[n], slot=n) for n in slots
+                       if self._slot_status[n]["state"] == "working"]
+            current = dict(working[0] if working else self._slot_status[0])
+            current.pop("slot", None)
+            current["jobs"] = working
             current["pausing"] = self._pause_after
             if self._paused.is_set():
                 current["state"] = "paused"
@@ -312,7 +334,7 @@ class Worker:
                 return
             if self._busy:
                 self._pause_after = True
-                logger.info("Pausing once the current file is finished")
+                logger.info("Pausing once the files under way are finished")
                 return
             self._pause_message = None
             self._paused.set()
@@ -320,8 +342,9 @@ class Worker:
 
     def _file_ended(self) -> None:
         with self._lock:
-            self._busy = False
-            if not self._pause_after:
+            self._busy -= 1
+            self._reserved.pop(self._slot, None)
+            if self._busy or not self._pause_after:
                 return
             self._pause_after = False
             if self._paused.is_set():
@@ -368,7 +391,7 @@ class Worker:
 
     def _file_started(self) -> None:
         with self._lock:
-            self._busy = True
+            self._busy += 1
 
     def resume(self) -> None:
         with self._lock:
@@ -483,9 +506,9 @@ class Worker:
     def _set_status(self, state: str, file: Optional[str] = None, step: Optional[str] = None,
                     message: Optional[str] = None) -> None:
         with self._lock:
-            self._status = {**self._idle_fields(), "state": state, "file": file, "step": step,
-                            "message": message}
-            self._step_started = _now()
+            self._slot_status[self._slot] = {**self._idle_fields(), "state": state, "file": file,
+                                             "step": step, "message": message}
+            self._slot_started[self._slot] = _now()
 
     def _set_idle(self) -> None:
         self._set_status("idle")
@@ -497,16 +520,18 @@ class Worker:
 
     def _on_progress(self, fraction: float) -> None:
         with self._lock:
-            self._status["percent"] = round(fraction * 100, 1)
-            elapsed = _now() - self._step_started
-            self._status["eta_seconds"] = (
+            status = self._slot_status[self._slot]
+            status["percent"] = round(fraction * 100, 1)
+            elapsed = _now() - self._slot_started.get(self._slot, _now())
+            status["eta_seconds"] = (
                 round(elapsed / fraction * (1 - fraction)) if fraction > 0 else None
             )
 
     def _on_rate(self, fps: Optional[float], speed: Optional[float]) -> None:
         with self._lock:
-            self._status["fps"] = fps
-            self._status["speed"] = speed
+            status = self._slot_status[self._slot]
+            status["fps"] = fps
+            status["speed"] = speed
 
     def _should_stop(self) -> bool:
         if self._stop is not None and self._stop.is_set():
@@ -524,6 +549,11 @@ class Worker:
             self.encoder = self.encoders.before_conversion()
             if self.encoder is not None and self.encoders.pinned:
                 logger.info("Converting with %s (set in the settings)", self.encoder.label)
+            helpers = [threading.Thread(target=self._helper_loop, args=(slot, stop),
+                                        name=f"worker-{slot}", daemon=True)
+                       for slot in range(1, MAX_AT_ONCE)]
+            for helper in helpers:
+                helper.start()
             while not stop.is_set():
                 try:
                     worked = self.process_one()
@@ -531,10 +561,37 @@ class Worker:
                     logger.exception("The worker hit an unexpected error")
                     worked = False
                 if not worked:
-                    blocked = self.status()["state"] == "blocked"
+                    blocked = self._slot_state() == "blocked"
                     stop.wait(BLOCKED_WAIT_SECONDS if blocked else IDLE_WAIT_SECONDS)
+            for helper in helpers:
+                helper.join()
         finally:
             self._stop = None
+
+    def _helper_loop(self, slot: int, stop: threading.Event) -> None:
+        """A second, third or fourth file at once, when the setting allows it."""
+        self._local.slot = slot
+        while not stop.is_set():
+            try:
+                worked = self.process_extra()
+            except Exception:
+                logger.exception("The worker hit an unexpected error")
+                worked = False
+            if not worked:
+                blocked = self._slot_state() == "blocked"
+                stop.wait(BLOCKED_WAIT_SECONDS if blocked else IDLE_WAIT_SECONDS)
+
+    def _slot_state(self) -> str:
+        with self._lock:
+            return self._slot_status.get(self._slot, {}).get("state", "idle")
+
+    def files_at_once(self) -> int:
+        """How many files may convert at the same time (the setting, 1 to MAX_AT_ONCE)."""
+        try:
+            wanted = int(self.db.get_setting("files_at_once") or 1)
+        except ValueError:
+            wanted = 1
+        return max(1, min(MAX_AT_ONCE, wanted))
 
     def process_one(self) -> bool:
         """Do the next piece of work. False means there was nothing to do right now."""
@@ -559,38 +616,71 @@ class Worker:
             finally:
                 self._file_ended()
 
+        return self._start_next_file() or worked
+
+    def process_extra(self) -> bool:
+        """A helper slot's turn: start a file when the setting allows this many at once.
+
+        Helpers only convert. Placing a parked file and retrying swaps stay with the main slot.
+        """
+        if self._slot >= self.files_at_once() or self._paused.is_set():
+            self._set_idle()
+            return False
+        with self._lock:
+            if self._parked is not None:
+                return False  # the library drive is full, so more finished files can't help
+        finished = self._start_next_file()
+        if not finished:
+            self._set_idle()  # whatever held it up, the main slot shows it
+        return finished
+
+    def _start_next_file(self) -> bool:
+        """Take the next queued file and work on it. False when nothing could start."""
+        with self._lock:
+            if self._pause_after:
+                return False  # a pause waits for the files under way; none may join them
         scratch = self._usable_scratch()
         if scratch is None:
-            return worked
+            return False
         # Only new files wait: a file already under way finishes, and swaps above still happen.
         until = blackout_end(load_blackouts(self.db.get_setting("blackouts")), _local_now())
         if until is not None:
             self._set_status("blackout")
             with self._lock:
-                self._status["blackout_until"] = until.isoformat(timespec="minutes")
-            return worked
-        file = self._next_file()
+                self._slot_status[self._slot]["blackout_until"] = until.isoformat(
+                    timespec="minutes")
+            return False
+        with self._lock:
+            file = self._next_file()
+            if file is not None:
+                self._picked[self._slot] = file.id
         if file is None:
             self._set_idle()
-            return worked
-        encoder = self.encoders.before_conversion()
-        if encoder is None:
-            self._set_status("no_encoder", message=NO_ENCODER)  # the file stays queued
-            return worked
-        self.encoder = encoder
-        self._file_started()
+            return False
         try:
-            finished = self._process_file(file, scratch)
-        except Exception:
-            # Once a run exists `_guarded` handles errors, so no new file can be at stake here.
-            logger.exception("Unexpected error with %s", file.path)
-            self.db.set_file_status(file.id, "failed", SOMETHING_WRONG)
-            finished = True
+            with self._encoder_lock:
+                encoder = self.encoders.before_conversion()
+                if encoder is not None:
+                    self.encoder = encoder
+            if encoder is None:
+                self._set_status("no_encoder", message=NO_ENCODER)  # the file stays queued
+                return False
+            self._file_started()
+            try:
+                finished = self._process_file(file, scratch, encoder)
+            except Exception:
+                # Once a run exists `_guarded` handles errors, so no new file can be at stake.
+                logger.exception("Unexpected error with %s", file.path)
+                self.db.set_file_status(file.id, "failed", SOMETHING_WRONG)
+                finished = True
+            finally:
+                self._file_ended()
         finally:
-            self._file_ended()
+            with self._lock:
+                self._picked.pop(self._slot, None)
         if finished:
             self._set_idle()
-        return finished or worked
+        return finished
 
     def _usable_scratch(self) -> Optional[Path]:
         setting = self.db.get_setting("scratch_dir")
@@ -606,8 +696,9 @@ class Worker:
         """The next queued file on a reachable library that has no swap still pending."""
         unreachable = [lib.id for lib in self.db.list_libraries()
                        if not os.path.isdir(ext_path(lib.path))]
+        others = [f for slot, f in self._picked.items() if slot != self._slot]
         while True:
-            file = self.db.next_queued(unreachable)
+            file = self.db.next_queued(unreachable, others)
             if file is None:
                 return None
             pending = [r for r in self.db.active_runs(SWAP_STATES) if r.file_id == file.id]
@@ -642,7 +733,8 @@ class Worker:
 
     # ---- Steps 1 and 2: decide whether to work on it at all ----
 
-    def _process_file(self, file: FileRow, scratch: Path) -> bool:
+    def _process_file(self, file: FileRow, scratch: Path,
+                      encoder: Optional[Encoder] = None) -> bool:
         library = next((lib for lib in self.db.list_libraries() if lib.id == file.library_id),
                        None)
         if library is None:
@@ -708,10 +800,15 @@ class Worker:
             logger.warning("Could not check the room on %s: %s", scratch, exc)
             self._set_status("no_scratch", message=NO_SCRATCH_FOUND)
             return False
-        if scratch_room < 2 * size + SPACE_RESERVE_BYTES:
+        # Other files under way still need room for what they haven't written yet.
+        with self._lock:
+            others = sum(n for slot, n in self._reserved.items() if slot != self._slot)
+        if scratch_room - others < 2 * size + SPACE_RESERVE_BYTES:
             logger.info("Not enough room on the scratch disk for %s", file.path)
             self._set_status("blocked", file.path, message=NO_ROOM_SCRATCH)
             return False
+        with self._lock:
+            self._reserved[self._slot] = 2 * size
 
         # Claim the row first. If the scanner changed it since it was picked, take nothing.
         if not self.db.claim_file(file.id, file.size, file.mtime, size, mtime, **details):
@@ -725,7 +822,7 @@ class Worker:
             raise
         folder = scratch / "ShelfSaver" / f"run-{run.id}"
         job = _Job(file, library, size, mtime, info, decision, run, folder,
-                   folder / f"output{out_ext}")
+                   folder / f"output{out_ext}", encoder=encoder or self.encoder)
         return self._guarded(job, self._convert_and_check)
 
     # ---- Failure handling shared by every step of a run ----
@@ -756,7 +853,8 @@ class Worker:
         return finished
 
     def _delete_run_files(self, job: _Job) -> None:
-        self._parked = None
+        if self._parked is job:
+            self._parked = None
         if job.temp is not None:
             self._delete_temp(job.temp)
         self._delete_scratch_folder(job.scratch_folder)
@@ -816,7 +914,7 @@ class Worker:
     def _convert_copy(self, job: _Job, source_copy: Path) -> bool:
         self._begin_step(job, "Converting")
         cmd = build_command(job.info, job.decision, job.library.level, source_copy, job.output,
-                            self.config.ffmpeg, self.encoder)
+                            self.config.ffmpeg, job.encoder)
         convert_began = _now()
         try:
             result = run_ffmpeg(cmd, job.info.duration, self._on_progress, self._should_stop,
@@ -876,7 +974,7 @@ class Worker:
             saving = predict_saving(job.info, job.library.level, ext_path(job.file.path),
                                     Path(ext_path(job.scratch_folder / "sample")),
                                     self.config.ffmpeg, self.config.ffprobe, self._should_stop,
-                                    self.encoder)
+                                    job.encoder)
         except SampleError as exc:
             self._add_to_log(job, f"{SAMPLE_FAILED}: {exc}")
             if self._strip_instead(job):
@@ -924,7 +1022,7 @@ class Worker:
             failed = list(self._failed_encodes)
         if len(failed) >= ENCODER_FAILURE_LIMIT:
             # Pinned: the same card check as always. Auto: look again and move to whatever works.
-            used = self.encoder.name if self.encoder is not None else None
+            used = job.encoder.name if job.encoder is not None else None
             working = self.encoders.after_failures()
             if working is not None and working.name != used:
                 # The card that failed was the problem, not the files: retry them on this one.
@@ -957,6 +1055,11 @@ class Worker:
             return None
 
     def _place_new_file(self, job: _Job) -> bool:
+        """Copy a finished file to its library and swap it in, one file at a time."""
+        with self._place_lock:
+            return self._place_new_file_locked(job)
+
+    def _place_new_file_locked(self, job: _Job) -> bool:
         room = self._library_room(job)
         if room is None:
             # Holding the only parked place until the drive is back would stop every other
@@ -967,6 +1070,11 @@ class Worker:
             self._end_and_requeue(job, DRIVE_OFFLINE_NOTE)
             return True
         if room < os.stat(ext_path(job.output)).st_size + SPACE_RESERVE_BYTES:
+            if self._parked is not None and self._parked is not job:
+                # Only one finished file waits for room; this one is converted again later.
+                logger.info("Not enough room on the library drive for %s either", job.file.path)
+                self._end_and_requeue(job, NO_ROOM_TO_WAIT)
+                return True
             # Keep the finished conversion: it is the expensive part, and nothing is at risk.
             logger.info("Not enough room on the library drive for %s", job.file.path)
             self._parked = job
@@ -1040,6 +1148,21 @@ class Worker:
             self._swap_retry_asked.clear()
             times = dict(self._next_swap_try)
         tried = False
+        if not self._place_lock.acquire(blocking=False):
+            # A finished file is being placed; the swaps are tried next time, asked ones too.
+            with self._lock:
+                self._swap_retry_asked |= asked
+            return False
+        try:
+            tried = self._advance_swaps_now(asked, times, now)
+        finally:
+            self._place_lock.release()
+        if tried:
+            self._set_idle()
+        return tried
+
+    def _advance_swaps_now(self, asked: set, times: dict, now: float) -> bool:
+        tried = False
         for run in self.db.active_runs(SWAP_STATES):
             due = run.id in asked or (run.state == "waiting_in_use"
                                       and now >= times.get(run.id, now))
@@ -1050,8 +1173,6 @@ class Worker:
                 self._advance_swap(run)
             except Exception:
                 logger.exception("Unexpected error retrying the swap for run %s", run.id)
-        if tried:
-            self._set_idle()
         return tried
 
     def _advance_swap(self, run: Run) -> None:

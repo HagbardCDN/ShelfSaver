@@ -425,12 +425,16 @@ class Database:
             (status, reason, time.time(), id),
         )
 
-    def next_queued(self, skip_libraries: Iterable[int] = ()) -> Optional[FileRow]:
+    def next_queued(self, skip_libraries: Iterable[int] = (),
+                    skip_files: Iterable[int] = ()) -> Optional[FileRow]:
         skip = list(skip_libraries)
+        files = list(skip_files)
         not_in = f" AND library_id NOT IN ({','.join('?' * len(skip))})" if skip else ""
+        if files:
+            not_in += f" AND id NOT IN ({','.join('?' * len(files))})"
         rows = self._query(
             f"SELECT * FROM files WHERE status='queued'{not_in} ORDER BY {QUEUE_ORDER} LIMIT 1",
-            skip,
+            [*skip, *files],
         )
         return _file(rows[0]) if rows else None
 

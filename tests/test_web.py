@@ -1743,14 +1743,16 @@ def test_pause_says_the_current_file_finishes_first():
     index = (STATIC / "index.html").read_text(encoding="utf-8")
     assert "once the file being converted is finished" in app_js
     assert "once the file being converted is finished" in index
-    assert "Pausing once this file is finished" in app_js
+    assert "' once this file is finished'" in app_js and "'Pausing'" in app_js
+    assert "' once these files are finished'" in app_js  # several files at once
 
 
 def test_home_shows_the_conversion_frame_rate_and_speed():
     app_js = (STATIC / "app.js").read_text(encoding="utf-8")
     assert "' fps'" in app_js and "toFixed(1) + 'x'" in app_js
     # The line redraws when only the speed changes, not just the percentage.
-    assert "worker.percent, worker.fps, worker.speed]" in app_js
+    assert "worker.percent, worker.fps, worker.speed," in app_js
+    assert "[j.file, j.step, j.percent, j.fps, j.speed, j.eta_seconds]" in app_js
 
 
 def test_stop_now_is_offered_while_waiting_for_the_file():
@@ -2068,3 +2070,19 @@ def test_release_notes_get_light_formatting_as_text():
 def test_settings_sections_are_separate_cards():
     settings = (STATIC / "settings.html").read_text(encoding="utf-8")
     assert 'class="settings-stack" id="settings"' in settings
+
+
+def test_files_at_once_is_one_until_changed_and_stays_from_one_to_four(authed):
+    settings = authed.get("/api/settings").json()
+    assert settings["files_at_once"] == 1 and settings["max_at_once"] == 4
+    assert authed.patch("/api/settings", json={"files_at_once": 3}).json()["files_at_once"] == 3
+    assert authed.get("/api/settings").json()["files_at_once"] == 3
+    for bad in (0, 5, "2", 2.5, True):
+        assert authed.patch("/api/settings", json={"files_at_once": bad}).status_code in (400, 422)
+    assert authed.get("/api/settings").json()["files_at_once"] == 3
+
+
+def test_settings_offer_a_files_at_once_slider():
+    app_js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "type: 'range', id: 'files-at-once', min: 1, max: most" in app_js
+    assert "files_at_once: wanted" in app_js

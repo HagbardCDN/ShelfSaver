@@ -48,6 +48,10 @@ These show a fresh install with nothing converted yet, and the folder names are 
   soundtracks and subtitles found in it.
 - Builds new files on a scratch disk you choose, and swaps them in once they pass the checks.
 - Runs 24/7 unless you add blackout times, when no new files start.
+- Converts one file at a time, or up to four at once if you raise **Files converted at once** in
+  Settings. Each file needs its own room on the scratch disk and shares the graphics card, so more
+  at once only helps a card with encoding power to spare. Lowering it lets files already under way
+  finish.
 - Can keep replaced originals in a holding folder until you clear them.
 - Can remove soundtracks that aren't in your default language (English unless you change it),
   except on dubbed movies. This is off unless you turn it on.
