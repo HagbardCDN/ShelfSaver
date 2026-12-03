@@ -294,7 +294,8 @@ def test_nothing_queued_returns_false_and_is_idle(env):
     assert env.worker.process_one() is False
     assert env.worker.status() == {"state": "idle", "file": None, "step": None, "percent": None,
                                    "eta_seconds": None, "fps": None, "speed": None,
-                                   "message": None, "blackout_until": None, "pausing": False}
+                                   "message": None, "blackout_until": None, "pausing": False,
+                                   "jobs": []}
 
 
 def test_holding_off_replaces_without_keeping_a_copy(env):
@@ -2406,3 +2407,153 @@ def test_pause_asked_for_during_a_file_counts_as_paused(env):
     env.worker._file_started()
     env.worker.pause_after_file()
     assert env.worker.pause_state() == (True, None)
+
+
+# ---- several files at once
+
+def _as_slot(worker, slot, fn):
+    worker._local.slot = slot
+    return fn()
+
+
+def test_files_at_once_defaults_to_one_and_is_kept_in_range(env):
+    assert env.worker.files_at_once() == 1
+    for stored, used in (("3", 3), ("9", worker_module.MAX_AT_ONCE), ("0", 1), ("lots", 1)):
+        env.db.set_setting("files_at_once", stored)
+        assert env.worker.files_at_once() == used
+
+
+def test_a_helper_slot_stays_idle_until_the_setting_allows_it(env):
+    env.queue_video()
+    result = []
+    t = threading.Thread(target=lambda: result.append(_as_slot(env.worker, 1, env.worker.process_extra)))
+    t.start(); t.join()
+    assert result == [False] and env.encodes == 0 and env.status() == "queued"
+
+
+def test_two_slots_convert_two_different_files_at_the_same_time(env):
+    env.db.set_setting("files_at_once", "2")
+    first = env.queue_video("one.mkv")
+    second = env.queue_video("two.mkv")
+    both_running = threading.Barrier(2, timeout=20)
+    seen = []
+
+    def encode(cmd, duration, on_progress, should_stop, **_):
+        seen.append(cmd[-1])
+        both_running.wait()  # only passes when both files are converting together
+        make_video(Path(cmd[-1]), vcodec="libx265", crf=35, seconds=2, size=SIZE)
+        on_progress(1.0)
+        return EncodeResult(0, False, "")
+    env.use_encode(encode)
+
+    results = {}
+    threads = [threading.Thread(target=lambda n=n, fn=fn: results.__setitem__(n, _as_slot(env.worker, n, fn)))
+               for n, fn in ((0, env.worker.process_one), (1, env.worker.process_extra))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+    assert results == {0: True, 1: True}
+    assert len(seen) == 2
+    assert env.status(first.id) == "converted" and env.status(second.id) == "converted"
+    assert env.worker.status()["state"] == "idle" and env.worker._busy == 0
+
+
+def test_status_lists_every_file_under_way(env):
+    env.db.set_setting("files_at_once", "2")
+    env.queue_video("one.mkv")
+    env.queue_video("two.mkv")
+    both_running = threading.Barrier(3, timeout=20)
+    release = threading.Event()
+
+    def encode(cmd, duration, on_progress, should_stop, **_):
+        on_progress(0.5)
+        both_running.wait()
+        release.wait(20)
+        make_video(Path(cmd[-1]), vcodec="libx265", crf=35, seconds=2, size=SIZE)
+        on_progress(1.0)
+        return EncodeResult(0, False, "")
+    env.use_encode(encode)
+    threads = [threading.Thread(target=lambda n=n, fn=fn: _as_slot(env.worker, n, fn))
+               for n, fn in ((0, env.worker.process_one), (1, env.worker.process_extra))]
+    for t in threads:
+        t.start()
+    both_running.wait()
+    status = env.worker.status()
+    release.set()
+    for t in threads:
+        t.join(timeout=60)
+    assert status["state"] == "working"
+    assert sorted(Path(j["file"]).name for j in status["jobs"]) == ["one.mkv", "two.mkv"]
+
+
+def test_a_second_file_needs_its_own_room_on_the_scratch_disk(env):
+    env.db.set_setting("files_at_once", "2")
+    env.queue_video("one.mkv")
+    env.worker._reserved[0] = env.free["scratch"]  # another slot holds all the room
+    result = []
+    t = threading.Thread(target=lambda: result.append(_as_slot(env.worker, 1, env.worker.process_extra)))
+    t.start(); t.join()
+    assert result == [False] and env.encodes == 0
+
+
+def test_a_library_at_its_own_limit_waits_while_another_library_goes_ahead(env):
+    env.db.set_setting("files_at_once", "3")
+    movies = env.queue_video("big.mkv", seconds=4)
+    other_dir = env.volume / "Media" / "TV"
+    other_dir.mkdir(parents=True)
+    tv = env.db.add_library("TV", str(other_dir), "high", False)
+    path = source_video(other_dir / "episode.mkv")
+    st = os.stat(path)
+    episode = env.db.upsert_file(tv.id, str(path), st.st_size, st.st_mtime, "queued")
+    second_movie = env.queue_video("small.mkv")
+    env.db.update_library(env.library.id, at_once=1)
+
+    env.worker._picked[0] = env.db.get_file(movies.id)  # a Movies file is converting in slot 0
+    env.worker._local.slot = 1
+    picked = env.worker._next_file()
+    assert picked.id == episode.id  # Movies is at its limit of 1, so TV's file goes next
+    env.worker._picked[1] = picked
+    env.worker._local.slot = 2
+    assert env.worker._next_file() is None  # the second movie waits for the first
+
+    env.db.update_library(env.library.id, at_once=0)  # no limit of its own
+    assert env.worker._next_file().id == second_movie.id
+
+
+def test_the_playback_check_shows_its_own_step_and_progress(env):
+    env.queue_video()
+    seen = []
+    real_set = env.worker._on_progress
+
+    def watch(fraction):
+        real_set(fraction)
+        seen.append((env.worker.status()["step"], env.worker.status()["percent"]))
+    env.monkeypatch.setattr(env.worker, "_on_progress", watch)
+    env.worker.process_one()
+    assert env.status() == "converted"
+    assert any(step == "Checking playback" and pct is not None for step, pct in seen)
+
+
+def test_the_playback_check_uses_the_graphics_card_only_when_asked(env):
+    seen = []
+    real = worker_module.verify_output
+
+    def verify(*a, **k):
+        seen.append(list(k.get("decode_args") or []))
+        return real(*a, **k)
+    env.monkeypatch.setattr(worker_module, "verify_output", verify)
+    env.queue_video("one.mkv")
+    env.worker.process_one()
+    env.db.set_setting("check_on_gpu", "1")
+    env.queue_video("two.mkv")
+    env.worker.process_one()
+    assert seen[0] == [] and seen[1] == env.worker.encoder.decode_args()
+
+
+def test_the_run_log_says_how_long_each_part_of_the_check_took(env):
+    env.queue_video()
+    env.worker.process_one()
+    log = env.run_row()["log_tail"]
+    assert "Check times: Checking " in log
+    assert "Checking tracks " in log and "Checking playback " in log

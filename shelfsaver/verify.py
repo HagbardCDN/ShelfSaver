@@ -5,7 +5,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Optional
 
 from .jobobject import kill_with_app
 from .models import Decision, MediaInfo, VerifyResult
@@ -25,6 +25,8 @@ REASONS = {
     "smaller": "Would not save enough",
     "plays": "New file failed the playback check",
 }
+PLAYBACK_STEP = "Checking playback"
+TRACKS_STEP = "Checking tracks"
 LOST_DOLBY_VISION = "New file lost the Dolby Vision picture"
 SOURCE_CUT_SHORT ="The original seems to be cut short, so it was left alone"
 
@@ -118,8 +120,31 @@ def _source_cut_short(source: MediaInfo, spans: dict, pairs) -> bool:
     return _falls_short(span, source.duration - start)
 
 
+# Soundtracks with over a thousand packets a second. Listing their packets is what makes a
+# scan slow, so each gets its own ffprobe; every ffprobe reads the whole file, so the rest are
+# listed together.
+def _packet_heavy(stream) -> bool:
+    codec = (stream.codec or "").lower()
+    return codec in ("truehd", "mlp") or codec.startswith("pcm_")
+
+
+def _scan_groups(info: MediaInfo, wanted) -> Optional[list]:
+    """What each ffprobe should list (`-select_streams` specifiers), or None for one ffprobe
+    listing the whole file, which is quickest when nothing in it is packet-heavy."""
+    if not any(_packet_heavy(st) for st in info.streams):
+        return None
+    chosen = [st for st in info.streams if st.index in set(wanted)]
+    groups: list = [st.index for st in chosen if _packet_heavy(st)]
+    light = [st for st in chosen if not _packet_heavy(st)]
+    for kind, spec in (("video", "v"), ("subtitle", "s")):
+        if any(st.kind == kind for st in light):
+            groups.append(spec)
+    groups += [st.index for st in light if st.kind not in ("video", "subtitle")]
+    return groups
+
+
 def _stream_lengths_ok(source: MediaInfo, output: MediaInfo, out_path, decision,
-                       ffprobe, should_stop):
+                       ffprobe, should_stop, on_progress=None):
     """True/False, or None when stopped. Raises `_SourceCutShort` for a cut-short original.
 
     Each kept stream must start and end where its source stream does (both measured
@@ -129,17 +154,61 @@ def _stream_lengths_ok(source: MediaInfo, output: MediaInfo, out_path, decision,
     pairs = _kept_pairs(source, output, decision)
     if pairs is None:
         return False
-    try:
-        src = scan_streams(source.path, ffprobe, should_stop, strict=False)
-        out = scan_streams(out_path, ffprobe, should_stop, strict=True)
-    except ScanStopped:
+    # Both files are read at the same time. Only the kept streams of the original are needed;
+    # every stream of the new file is read, so an error anywhere in it is seen.
+    kept_src = _scan_groups(source, [s for s, _ in pairs])
+    every_out = _scan_groups(output, [st.index for st in output.streams])
+    fractions = [0.0, 0.0]
+
+    def half(side: int):
+        if on_progress is None:
+            return None
+
+        def report(fraction: float) -> None:
+            fractions[side] = fraction
+            on_progress(sum(fractions) / 2)
+        return report
+
+    found: dict = {}
+
+    def read(side: str, *args, **kwargs) -> None:
+        try:
+            found[side] = scan_streams(*args, **kwargs)
+        except (ScanStopped, ProbeError) as exc:
+            found[side] = exc
+
+    readers = [
+        threading.Thread(target=read, daemon=True, args=("src", source.path, ffprobe, should_stop),
+                         kwargs=dict(strict=False, duration=source.duration,
+                                     on_progress=half(0), streams=kept_src)),
+        threading.Thread(target=read, daemon=True, args=("out", out_path, ffprobe, should_stop),
+                         kwargs=dict(strict=True, duration=output.duration or source.duration,
+                                     on_progress=half(1), streams=every_out)),
+    ]
+    for reader in readers:
+        reader.start()
+    for reader in readers:
+        reader.join()
+    src, out = found.get("src"), found.get("out")
+    if isinstance(src, ScanStopped) or isinstance(out, ScanStopped) or should_stop():
         return None
-    except ProbeError:
+    if isinstance(src, ProbeError) or isinstance(out, ProbeError) or src is None or out is None:
         return False
     if any(s not in src or o not in out for s, o in pairs):
         return False
     if _source_cut_short(source, src, pairs):
-        raise _SourceCutShort()
+        # A stream that wasn't read may outlast the kept ones; read the rest before deciding.
+        rest = [st.index for st in source.streams if st.index not in src]
+        if rest:
+            try:
+                src = {**src, **scan_streams(source.path, ffprobe, should_stop, strict=False,
+                                             streams=rest)}
+            except ScanStopped:
+                return None
+            except ProbeError:
+                pass
+        if _source_cut_short(source, src, pairs):
+            raise _SourceCutShort()
     allowed = max(1.0, 0.002 * source.duration)
     src_origin = min(src[s].start for s, _ in pairs)
     out_origin = min(out[o].start for _, o in pairs)
@@ -163,13 +232,30 @@ def _smaller_ok(source: MediaInfo, output: MediaInfo, decision: Decision) -> boo
     return output.size <= source.size * (1 - least)
 
 
-def _plays(output: Path, video_index: int, ffmpeg, should_stop: Callable[[], bool]):
-    """Decode the whole file. Returns (True, False, or None when stopped) and what FFmpeg said."""
-    cmd = [str(ffmpeg), "-v", "error", "-i", str(output),
-           "-map", f"0:{video_index}", "-map", "0:a?", "-f", "null", "-"]
+def _read_progress(stream, duration: float, on_progress, on_rate) -> None:
+    """Follow FFmpeg's -progress lines and report how far the decode has got."""
+    fps = None
+    for raw in iter(stream.readline, b""):
+        key, _, value = raw.decode("ascii", "replace").strip().partition("=")
+        try:
+            if key == "fps":
+                fps = float(value) or None
+            elif key == "speed" and on_rate is not None:
+                speed = float(value.rstrip("x")) if value not in ("", "N/A") else None
+                on_rate(fps, speed)
+            elif key == "out_time_us" and on_progress is not None and duration > 0:
+                on_progress(max(0.0, min(1.0, int(value) / 1_000_000 / duration)))
+        except ValueError:
+            continue
+
+
+def _ffmpeg_pass(args: list, ffmpeg, should_stop: Callable[[], bool], duration: float = 0.0,
+                 on_progress=None, on_rate=None):
+    """Run FFmpeg once over a file. Returns (True, False, or None when stopped) and what it said."""
+    cmd = [str(ffmpeg), "-v", "error", "-nostats", "-progress", "pipe:1", *[str(a) for a in args]]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, creationflags=flags)
     except OSError as exc:
         return False, f"FFmpeg could not start: {exc}"
@@ -186,6 +272,9 @@ def _plays(output: Path, video_index: int, ffmpeg, should_stop: Callable[[], boo
 
     reader = threading.Thread(target=drain, daemon=True)
     reader.start()
+    progress = threading.Thread(target=_read_progress, daemon=True,
+                                args=(proc.stdout, duration or 0.0, on_progress, on_rate))
+    progress.start()
     stopped = False
     try:
         while True:
@@ -204,7 +293,9 @@ def _plays(output: Path, video_index: int, ffmpeg, should_stop: Callable[[], boo
                 proc.kill()
         proc.wait()
         reader.join(timeout=5)
+        progress.join(timeout=5)
         proc.stderr.close()
+        proc.stdout.close()
     if stopped:
         return None, ""
     said = seen.decode("utf-8", "replace").replace("\r\n", "\n").strip()
@@ -213,8 +304,99 @@ def _plays(output: Path, video_index: int, ffmpeg, should_stop: Callable[[], boo
     return proc.returncode == 0 and not said, said
 
 
+def _plays(output: Path, video_index: int, ffmpeg, should_stop: Callable[[], bool],
+           duration: float = 0.0, on_progress=None, on_rate=None, decode_args=()):
+    """Decode the whole file. Returns (True, False, or None when stopped) and what FFmpeg said."""
+    return _ffmpeg_pass([*decode_args, "-i", output, "-map", f"0:{video_index}", "-map", "0:a?",
+                         "-f", "null", "-"], ffmpeg, should_stop, duration, on_progress, on_rate)
+
+
+def _video_hash(path: Path, video_index: int, hash_file: Path, ffmpeg, should_stop,
+                duration: float, on_progress, on_rate, decode_audio: bool = False):
+    """A fingerprint of the main video's packets, read without decoding them. With
+    `decode_audio` the soundtracks are decoded on the way, which is the playback check for
+    them. Returns (True, False, or None when stopped, what FFmpeg said, the fingerprint)."""
+    args = ["-i", path, "-map", f"0:{video_index}", "-c:v", "copy"]
+    if decode_audio:
+        args += ["-map", "0:a?", "-c:a", "pcm_s32le"]
+    # murmur3: a 128-bit fingerprint several times faster than MD5, and plenty to notice any
+    # change; nothing here needs a cryptographic hash.
+    args += ["-f", "streamhash", "-hash", "murmur3", "-y", hash_file]
+    result, said = _ffmpeg_pass(args, ffmpeg, should_stop, duration, on_progress, on_rate)
+    fingerprint = None
+    if result:
+        try:
+            for line in Path(hash_file).read_text(encoding="ascii", errors="replace").splitlines():
+                if line.startswith("0,v,"):
+                    fingerprint = line.split("=", 1)[-1].strip()
+        except OSError:
+            pass
+        finally:
+            Path(hash_file).unlink(missing_ok=True)
+    return result, said, fingerprint
+
+
+def _half(on_progress, second: bool):
+    if on_progress is None:
+        return None
+    return lambda fraction: on_progress(0.5 * fraction + (0.5 if second else 0.0))
+
+
+def _copied_video_matches(source: MediaInfo, output: Path, out_info: MediaInfo, ffmpeg,
+                          should_stop, on_progress, on_rate):
+    """For a file whose picture was copied: the video packets are the same as the original's,
+    and the kept soundtracks decode. Much faster than decoding a large picture. Returns
+    (True when proven, False when the soundtracks failed, None when stopped or not proven) and
+    what FFmpeg said."""
+    sv, ov = _main_video(source), _main_video(out_info)
+    duration = out_info.duration or source.duration
+    folder = Path(output).parent
+    fractions = [0.0, 0.0]
+
+    def half(side: int):
+        if on_progress is None:
+            return None
+
+        def report(fraction: float) -> None:
+            fractions[side] = fraction
+            on_progress(sum(fractions) / 2)
+        return report
+
+    # Both files are read at the same time.
+    found: dict = {}
+    passes = [
+        threading.Thread(target=lambda: found.__setitem__("original", _video_hash(
+            source.path, sv.index, folder / "original.hash", ffmpeg, should_stop, duration,
+            half(0), None)), daemon=True),
+        threading.Thread(target=lambda: found.__setitem__("new", _video_hash(
+            Path(output), ov.index, folder / "new.hash", ffmpeg, should_stop, duration,
+            half(1), on_rate, decode_audio=True)), daemon=True),
+    ]
+    for one in passes:
+        one.start()
+    for one in passes:
+        one.join()
+    o_result, _, original = found.get("original", (None, "", None))
+    result, said, new = found.get("new", (None, "", None))
+    if result is None or o_result is None:
+        return None, ""
+    if not result:
+        return False, said
+    if not o_result or original is None:
+        return None, ""
+    return (True, "") if new is not None and new == original else (None, "")
+
+
 def verify_output(source: MediaInfo, output, decision: Decision, ffmpeg, ffprobe,
-                  should_stop: Callable[[], bool] = lambda: False) -> VerifyResult:
+                  should_stop: Callable[[], bool] = lambda: False,
+                  on_stage: Optional[Callable[[str], None]] = None,
+                  on_progress: Optional[Callable[[float], None]] = None,
+                  on_rate=None, decode_args=()) -> VerifyResult:
+    """Run the checks. `on_stage` hears when the playback check starts, the long part, which
+    then reports through `on_progress` (0 to 1) and `on_rate` (fps, speed).
+
+    `decode_args` decode the picture on the graphics card. Only a pass is taken from it: a file
+    it fails is checked again on the CPU, which has the final say."""
     checks = {name: False for name in CHECKS}
     try:
         out = probe(output, ffprobe)
@@ -231,8 +413,11 @@ def verify_output(source: MediaInfo, output, decision: Decision, ffmpeg, ffprobe
     # a longer duration), so length is judged from per-stream packet timing. It runs
     # even when the file is too big, so a truncated file is never excused as "not worth it".
     if checks["tracks"]:
+        if on_stage is not None:
+            on_stage(TRACKS_STEP)
         try:
-            lengths = _stream_lengths_ok(source, out, output, decision, ffprobe, should_stop)
+            lengths = _stream_lengths_ok(source, out, output, decision, ffprobe, should_stop,
+                                         on_progress)
         except _SourceCutShort:
             return VerifyResult(False, checks, SOURCE_CUT_SHORT)
         if lengths is None:
@@ -246,7 +431,25 @@ def verify_output(source: MediaInfo, output, decision: Decision, ffmpeg, ffprobe
         return VerifyResult(False, checks, REASONS["smaller"], not_worth_it=True)
 
     video = _main_video(out)
-    result, said = _plays(Path(output), video.index, ffmpeg, should_stop)
+    if on_stage is not None:
+        on_stage(PLAYBACK_STEP)
+    duration = out.duration or source.duration
+    result = None
+    if decision.action == "strip_only":
+        # The picture was copied: proving its packets unchanged replaces decoding it. If that
+        # can't be proven, the full playback check below still runs.
+        result, said = _copied_video_matches(source, Path(output), out, ffmpeg, should_stop,
+                                             on_progress, on_rate)
+        if result is None and should_stop():
+            return VerifyResult(False, checks, "Stopped")
+    if result is None and decode_args:
+        result, said = _plays(Path(output), video.index, ffmpeg, should_stop, duration,
+                              on_progress, on_rate, decode_args)
+        if result is False:
+            result = None  # the CPU decides
+    if result is None:
+        result, said = _plays(Path(output), video.index, ffmpeg, should_stop, duration,
+                              on_progress, on_rate)
     if result is None:
         return VerifyResult(False, checks, "Stopped")
     checks["plays"] = result

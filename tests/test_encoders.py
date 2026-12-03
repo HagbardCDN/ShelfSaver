@@ -142,3 +142,15 @@ def test_the_encoder_setting_comes_from_the_environment_then_the_file(tmp_path, 
     assert load_config().encoder == "nvenc"
     (tmp_path / "config.json").write_text(json.dumps({"encoder": 5}))
     assert load_config().encoder == "auto"
+
+
+def test_each_encoder_says_how_to_decode_on_its_card(monkeypatch):
+    from shelfsaver import encoders, hostos
+    assert encoders.Nvenc().decode_args() == ["-hwaccel", "cuda"]
+    assert encoders.Vaapi("/dev/dri/renderD129").decode_args() == [
+        "-hwaccel", "vaapi", "-hwaccel_device", "/dev/dri/renderD129"]
+    assert encoders.Amf().decode_args() == ["-hwaccel", "d3d11va"]
+    monkeypatch.setattr(hostos, "IS_WINDOWS", True)
+    assert encoders.Qsv("1").decode_args() == ["-hwaccel", "d3d11va", "-hwaccel_device", "1"]
+    monkeypatch.setattr(hostos, "IS_WINDOWS", False)
+    assert encoders.Qsv().decode_args()[:2] == ["-hwaccel", "vaapi"]

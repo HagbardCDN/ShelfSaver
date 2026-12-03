@@ -47,7 +47,18 @@ These show a fresh install with nothing converted yet, and the folder names are 
 - Shows each library's space saved, plus every file's old and new size and format, and the
   soundtracks and subtitles found in it.
 - Builds new files on a scratch disk you choose, and swaps them in once they pass the checks.
+  The last check plays the new file all the way through. A file that only had soundtracks
+  removed skips decoding its picture: its video is compared with the original's instead, which
+  proves it unchanged and takes about as long as reading the file. **Check new files on the
+  graphics card** in Settings plays converted files through on the card, which is much faster for
+  large 4K files; a file the card finds a problem with is checked again on the CPU.
 - Runs 24/7 unless you add blackout times, when no new files start.
+- Converts one file at a time, or up to four at once if you raise **Files converted at once** in
+  Settings. Each file needs its own room on the scratch disk and shares the graphics card, so more
+  at once only helps a card with encoding power to spare. Lowering it lets files already under way
+  finish.
+  Each library can also have its own lower limit in its Options, so for example big movies run one
+  at a time while TV episodes use the other slots.
 - Can keep replaced originals in a holding folder until you clear them.
 - Can remove soundtracks that aren't in your default language (English unless you change it),
   except on dubbed movies. This is off unless you turn it on.

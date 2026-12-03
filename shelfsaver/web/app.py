@@ -21,7 +21,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Respons
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, StrictBool
+from pydantic import BaseModel, StrictBool, StrictInt
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -36,7 +36,7 @@ from ..languages import clean_language, language_choices, language_name, load_la
 from ..schedule import clean_blackouts, load_blackouts
 from ..system_usage import SystemUsage
 from ..updates import CHANNELS
-from ..worker import _format_name
+from ..worker import MAX_AT_ONCE, _format_name
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +147,7 @@ class LibraryPatch(BaseModel):
     english_only: Optional[StrictBool] = None
     shrink_h265: Optional[StrictBool] = None
     remove_commentary: Optional[StrictBool] = None
+    at_once: Optional[StrictInt] = None
 
 
 class SettingsPatch(BaseModel):
@@ -155,6 +156,8 @@ class SettingsPatch(BaseModel):
     blackouts: Optional[list[Any]] = None
     default_language: Optional[str] = None
     update_channel: Optional[str] = None
+    files_at_once: Optional[StrictInt] = None
+    check_on_gpu: Optional[StrictBool] = None
 
 
 # ---- path helpers
@@ -418,7 +421,7 @@ def create_app(db, worker, scanner, config, drives: Optional[DriveHealth] = None
         return {"id": library.id, "name": library.name, "path": library.path,
                 "level": library.level, "english_only": library.english_only,
                 "shrink_h265": library.shrink_h265, "remove_commentary": library.remove_commentary,
-                "status": library.status, "stats": db.stats(library.id),
+                "at_once": library.at_once, "status": library.status, "stats": db.stats(library.id),
                 "size_bytes": db.library_size(library.id), "free_bytes": free_space(library.path)}
 
     def free_space(path: str) -> Optional[int]:
@@ -554,6 +557,12 @@ def create_app(db, worker, scanner, config, drives: Optional[DriveHealth] = None
     def update_state():
         """The update state for the Settings page; a finished update's result is shown once."""
         return need_updater().status(consume=True)
+
+    def files_at_once() -> int:
+        try:
+            return max(1, min(MAX_AT_ONCE, int(db.get_setting("files_at_once") or 1)))
+        except ValueError:
+            return 1
 
     def update_channel() -> str:
         return "dev" if db.get_setting("update_channel") == "dev" else "stable"
@@ -845,6 +854,11 @@ def create_app(db, worker, scanner, config, drives: Optional[DriveHealth] = None
             fields["shrink_h265"] = body.shrink_h265
         if body.remove_commentary is not None:
             fields["remove_commentary"] = body.remove_commentary
+        if body.at_once is not None:
+            if not 0 <= body.at_once <= MAX_AT_ONCE:
+                raise _fail(400, f"Files at once for a library must be from 0 (no limit) "
+                                 f"to {MAX_AT_ONCE}.")
+            fields["at_once"] = body.at_once
         db.update_library(library_id, **fields)
         level_changed = fields.get("level", library.level) != library.level
         if level_changed:
@@ -909,6 +923,9 @@ def create_app(db, worker, scanner, config, drives: Optional[DriveHealth] = None
             "mcp_command": command,
             "version": __version__,
             "update_channel": update_channel(),
+            "files_at_once": files_at_once(),
+            "max_at_once": MAX_AT_ONCE,
+            "check_on_gpu": db.get_setting("check_on_gpu") == "1",
             "install_kind": updater.status()["kind"] if updater is not None else None,
         }
 
@@ -948,6 +965,12 @@ def create_app(db, worker, scanner, config, drives: Optional[DriveHealth] = None
                 db.set_setting("update_channel", body.update_channel)
                 if updater is not None:
                     updater.forget_check()
+        if body.files_at_once is not None:
+            if not 1 <= body.files_at_once <= MAX_AT_ONCE:
+                raise _fail(400, f"Files at once must be from 1 to {MAX_AT_ONCE}.")
+            db.set_setting("files_at_once", str(body.files_at_once))
+        if body.check_on_gpu is not None:
+            db.set_setting("check_on_gpu", "1" if body.check_on_gpu else "0")
         if body.holding_enabled is not None:
             db.set_setting("holding_enabled", "1" if body.holding_enabled else "0")
         if blackouts is not None:
@@ -961,6 +984,8 @@ def create_app(db, worker, scanner, config, drives: Optional[DriveHealth] = None
                 "holding_enabled": db.get_setting("holding_enabled") == "1",
                 "blackouts": load_blackouts(db.get_setting("blackouts")),
                 "update_channel": update_channel(),
+                "files_at_once": files_at_once(),
+                "check_on_gpu": db.get_setting("check_on_gpu") == "1",
                 **language_json()}
 
     @api.post("/holding/clear")

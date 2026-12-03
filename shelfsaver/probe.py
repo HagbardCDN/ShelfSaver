@@ -216,15 +216,71 @@ class StreamSpan:
     max_gap: float
 
 
-def scan_streams(path, ffprobe, should_stop=lambda: False, strict=True) -> dict:
+def scan_streams(path, ffprobe, should_stop=lambda: False, strict=True,
+                 duration: float = 0.0, on_progress=None, streams=None) -> dict:
     """Packet timing for every stream, keyed by stream index.
 
     strict=True fails on any ffprobe error output or non-zero exit (ProbeError);
     strict=False accepts whatever packets could be read. Raises ScanStopped if
-    should_stop() turns true.
+    should_stop() turns true. With a `duration`, `on_progress` hears how far through the
+    file the scan is (0 to 1).
+
+    `streams` splits the scan: one ffprobe for each entry, all at the same time, where an
+    entry is a stream index or a `-select_streams` specifier such as "s". Listing packets is
+    what takes the time (a TrueHD soundtrack has over a thousand a second), so giving such a
+    stream its own ffprobe is much faster; but each ffprobe reads the whole file.
     """
-    cmd = [str(ffprobe), "-v", "error",
-           "-show_entries", "packet=stream_index,pts_time,dts_time,duration_time",
+    if streams is None:
+        return _scan(path, ffprobe, should_stop, strict, duration, on_progress, None)
+    wanted = list(dict.fromkeys(streams))
+    if not wanted:
+        return {}
+    fractions = [0.0] * len(wanted)
+    results: list = [None] * len(wanted)
+    problems: list = [None] * len(wanted)
+    failed = threading.Event()
+
+    def stop_all() -> bool:
+        return failed.is_set() or should_stop()
+
+    def reporter(slot: int):
+        if on_progress is None:
+            return None
+
+        def report(fraction: float) -> None:
+            fractions[slot] = fraction
+            on_progress(sum(fractions) / len(fractions))
+        return report
+
+    def run(slot: int, index: int) -> None:
+        try:
+            results[slot] = _scan(path, ffprobe, stop_all, strict, duration, reporter(slot), index)
+        except BaseException as exc:  # handed back to the caller below
+            problems[slot] = exc
+            if not isinstance(exc, ScanStopped):
+                failed.set()
+
+    threads = [threading.Thread(target=run, args=(slot, index), daemon=True)
+               for slot, index in enumerate(wanted)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    real = [p for p in problems if p is not None and not isinstance(p, ScanStopped)]
+    if real:
+        raise real[0]
+    if any(problems):
+        raise ScanStopped()
+    spans: dict = {}
+    for result in results:
+        spans.update(result)
+    return spans
+
+
+def _scan(path, ffprobe, should_stop, strict, duration, on_progress, index) -> dict:
+    select = [] if index is None else ["-select_streams", str(index)]
+    cmd = [str(ffprobe), "-v", "error", *select,
+           "-show_entries", "packet=stream_index,pts_time,dts_time",
            "-of", "csv=p=0", str(path)]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
@@ -245,6 +301,7 @@ def scan_streams(path, ffprobe, should_stop=lambda: False, strict=True) -> dict:
     times: dict = {}
     stopped = False
     next_check = 0.0
+    furthest = 0.0
     try:
         for raw in proc.stdout:
             now = time.monotonic()
@@ -253,6 +310,8 @@ def scan_streams(path, ffprobe, should_stop=lambda: False, strict=True) -> dict:
                     stopped = True
                     break
                 next_check = now + 0.2
+                if on_progress is not None and duration > 0:
+                    on_progress(max(0.0, min(1.0, furthest / duration)))
             parts = raw.decode("utf-8", "replace").strip().split(",")
             if len(parts) < 3:
                 continue
@@ -263,6 +322,8 @@ def scan_streams(path, ffprobe, should_stop=lambda: False, strict=True) -> dict:
             if index is None or when is None:
                 continue
             times.setdefault(index, array("d")).append(when)
+            if when > furthest:
+                furthest = when
     finally:
         if proc.poll() is None:
             proc.terminate()

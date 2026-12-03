@@ -62,6 +62,11 @@ class Encoder:
         """Arguments that must come before the first `-i` (hardware device setup)."""
         return []
 
+    def decode_args(self) -> list:
+        """Arguments before `-i` that decode on this card, for the playback check. Frames come
+        back to system memory, so any output works; FFmpeg decodes on the CPU if this fails."""
+        return []
+
     def codec_args(self, stream: int, level: str, deep: bool) -> list:
         """`-c:v:<stream> <codec>` plus its rate control, pixel format and profile.
 
@@ -97,6 +102,9 @@ class Nvenc(Encoder):
     name = "nvenc"
     label = "NVIDIA NVENC"
     codec = "hevc_nvenc"
+
+    def decode_args(self) -> list:
+        return ["-hwaccel", "cuda"]
 
     def codec_args(self, stream: int, level: str, deep: bool) -> list:
         args = [
@@ -196,6 +204,12 @@ class Qsv(Encoder):
             return ["-init_hw_device", spec]
         return ["-init_hw_device", f"qsv:hw,child_device={self._linux_device()}"]
 
+    def decode_args(self) -> list:
+        if hostos.IS_WINDOWS:
+            device = ["-hwaccel_device", self.device] if self.device.isdigit() else []
+            return ["-hwaccel", "d3d11va", *device]
+        return ["-hwaccel", "vaapi", "-hwaccel_device", self._linux_device()]
+
     def codec_args(self, stream: int, level: str, deep: bool) -> list:
         # nv12 / p010le are what hevc_qsv takes; profile main10 keeps 10-bit sources at 10 bits.
         pix, profile = ("p010le", "main10") if deep else ("nv12", "main")
@@ -268,6 +282,9 @@ class Amf(Encoder):
     def supported(cls) -> bool:
         return hostos.IS_WINDOWS
 
+    def decode_args(self) -> list:
+        return ["-hwaccel", "d3d11va"]
+
     def codec_args(self, stream: int, level: str, deep: bool) -> list:
         pix, profile = ("p010le", "main10") if deep else ("nv12", "main")
         qp = str(self.QUALITY[level])
@@ -338,6 +355,9 @@ class Vaapi(Encoder):
 
     def input_args(self) -> list:
         return ["-init_hw_device", f"vaapi=va:{self.device}", "-filter_hw_device", "va"]
+
+    def decode_args(self) -> list:
+        return ["-hwaccel", "vaapi", "-hwaccel_device", self.device]
 
     def codec_args(self, stream: int, level: str, deep: bool) -> list:
         # No -pix_fmt: the frames arrive as GPU surfaces from hwupload (see filters).

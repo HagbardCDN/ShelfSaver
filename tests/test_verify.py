@@ -270,6 +270,7 @@ def test_silent_decode_failure_names_the_exit_code(tmp_path, monkeypatch):
     class Quiet:
         returncode = 3
         stderr = io.BytesIO(b"")
+        stdout = io.BytesIO(b"")
 
         def poll(self):
             return 3
@@ -573,6 +574,7 @@ def _decode(monkeypatch, said: bytes, code: int, path="a.mkv"):
     class Finished:
         returncode = code
         stderr = io.BytesIO(said)
+        stdout = io.BytesIO(b"")
 
         def poll(self):
             return code
@@ -639,3 +641,106 @@ def test_a_tagged_transfer_changed_to_bt709_still_fails(tmp_path):
     src = dataclasses.replace(_src(tmp_path), color_transfer="smpte170m")
     out = dataclasses.replace(probe(_out(tmp_path), "ffprobe"), color_transfer="bt709")
     assert not v._tracks_ok(src, out, convert())
+
+
+def test_the_playback_check_says_it_has_started_and_how_far_it_has_got(pair):
+    stages, progress, rates = [], [], []
+    r = verify_output(*pair, on_stage=stages.append, on_progress=progress.append,
+                      on_rate=lambda fps, speed: rates.append(speed))
+    assert r.passed
+    assert stages == ["Checking tracks", "Checking playback"]
+    assert progress and 0.9 <= progress[-1] <= 1.0
+    assert rates
+
+
+def _real_strip(tmp_path):
+    """The original with its Spanish soundtrack removed, everything else copied untouched."""
+    src = _src(tmp_path, audio=(("eng", ""), ("spa", "")))
+    spa = tuple(s.index for s in src.streams if s.kind == "audio" and s.language == "spa")
+    out = tmp_path / "stripped.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src.path), "-map", "0:v",
+                    "-map", "0:a:0", "-c", "copy", str(out)], check=True)
+    return src, out, strip(remove_audio=spa)
+
+
+def test_a_copied_picture_is_proven_unchanged_without_decoding_it(tmp_path, monkeypatch):
+    import shelfsaver.verify as v
+    src, out, decision = _real_strip(tmp_path)
+    monkeypatch.setattr(v, "_plays", lambda *a, **k: pytest.fail("decoded the whole picture"))
+    progress = []
+    r = verify_output(src, out, decision, "ffmpeg", "ffprobe", on_progress=progress.append)
+    assert r.passed and r.checks["plays"], r
+    assert progress and progress[-1] >= 0.9
+    assert not list(tmp_path.glob("*.hash"))  # the fingerprints are cleaned up
+
+
+def test_a_copied_picture_that_differs_gets_the_full_playback_check(tmp_path, monkeypatch):
+    import shelfsaver.verify as v
+    src = _src(tmp_path, audio=(("eng", ""), ("spa", "")))
+    spa = tuple(s.index for s in src.streams if s.kind == "audio" and s.language == "spa")
+    out = _out(tmp_path, vcodec="libx264", crf=30, audio=(("eng", ""),))  # not a copy
+    calls = []
+    real = v._plays
+    monkeypatch.setattr(v, "_plays", lambda *a, **k: calls.append(1) or real(*a, **k))
+    assert verify_output(src, out, strip(remove_audio=spa), "ffmpeg", "ffprobe").passed
+    assert calls == [1]
+
+
+def test_kept_soundtracks_that_fail_to_decode_fail_a_copied_file(tmp_path, monkeypatch):
+    import shelfsaver.verify as v
+    src, out, decision = _real_strip(tmp_path)
+    real = v._ffmpeg_pass
+
+    def audio_breaks(args, *rest, **kw):
+        if "pcm_s32le" in args:
+            return False, "Invalid data found when processing input"
+        return real(args, *rest, **kw)
+    monkeypatch.setattr(v, "_ffmpeg_pass", audio_breaks)
+    r = verify_output(src, out, decision, "ffmpeg", "ffprobe")
+    assert not r.passed and r.reason == "New file failed the playback check"
+    assert "Invalid data" in r.log
+
+
+def test_the_graphics_card_check_passes_files_but_only_the_cpu_fails_them(pair, monkeypatch):
+    import shelfsaver.verify as v
+    calls = []
+
+    def plays(output, index, ffmpeg, should_stop, duration=0.0, on_progress=None, on_rate=None,
+              decode_args=()):
+        calls.append(tuple(decode_args))
+        return (False, "card hiccup") if decode_args else (True, "")
+    monkeypatch.setattr(v, "_plays", plays)
+    assert verify_output(*pair, decode_args=("-hwaccel", "cuda")).passed
+    assert calls == [("-hwaccel", "cuda"), ()]
+    calls.clear()
+
+    def card_works(output, index, ffmpeg, should_stop, duration=0.0, on_progress=None,
+                   on_rate=None, decode_args=()):
+        calls.append(tuple(decode_args))
+        return True, ""
+    monkeypatch.setattr(v, "_plays", card_works)
+    assert verify_output(*pair, decode_args=("-hwaccel", "cuda")).passed
+    assert calls == [("-hwaccel", "cuda")]  # the card's pass is enough
+
+
+def _info_with(*streams):
+    from shelfsaver.models import MediaInfo, Stream
+    return MediaInfo(path="x.mkv", size=1, duration=10.0, ext=".mkv", video_codec="hevc",
+                     width=1920, height=1080, video_bitrate=None, bit_depth=8,
+                     color_transfer=None, color_primaries=None, colorspace=None,
+                     field_order=None, dolby_vision=False,
+                     streams=tuple(Stream(i, kind, codec) for i, (kind, codec) in enumerate(streams)))
+
+
+def test_a_file_without_packet_heavy_tracks_is_read_once():
+    from shelfsaver.verify import _scan_groups
+    info = _info_with(("video", "hevc"), ("audio", "dts"), ("audio", "ac3"),
+                      ("subtitle", "hdmv_pgs_subtitle"), ("subtitle", "subrip"))
+    assert _scan_groups(info, [0, 1, 3, 4]) is None
+
+
+def test_packet_heavy_tracks_get_their_own_scan_and_the_rest_are_grouped():
+    from shelfsaver.verify import _scan_groups
+    info = _info_with(("video", "hevc"), ("audio", "truehd"), ("audio", "truehd"),
+                      ("audio", "ac3"), ("subtitle", "subrip"), ("subtitle", "subrip"))
+    assert _scan_groups(info, [0, 1, 3, 4, 5]) == [1, "v", "s", 3]  # removed TrueHD isn't read

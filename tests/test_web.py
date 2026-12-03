@@ -1743,14 +1743,16 @@ def test_pause_says_the_current_file_finishes_first():
     index = (STATIC / "index.html").read_text(encoding="utf-8")
     assert "once the file being converted is finished" in app_js
     assert "once the file being converted is finished" in index
-    assert "Pausing once this file is finished" in app_js
+    assert "' once this file is finished'" in app_js and "'Pausing'" in app_js
+    assert "' once these files are finished'" in app_js  # several files at once
 
 
 def test_home_shows_the_conversion_frame_rate_and_speed():
     app_js = (STATIC / "app.js").read_text(encoding="utf-8")
     assert "' fps'" in app_js and "toFixed(1) + 'x'" in app_js
     # The line redraws when only the speed changes, not just the percentage.
-    assert "worker.percent, worker.fps, worker.speed]" in app_js
+    assert "worker.percent, worker.fps, worker.speed," in app_js
+    assert "[j.file, j.step, j.percent, j.fps, j.speed, j.eta_seconds]" in app_js
 
 
 def test_stop_now_is_offered_while_waiting_for_the_file():
@@ -2068,3 +2070,53 @@ def test_release_notes_get_light_formatting_as_text():
 def test_settings_sections_are_separate_cards():
     settings = (STATIC / "settings.html").read_text(encoding="utf-8")
     assert 'class="settings-stack" id="settings"' in settings
+
+
+def test_files_at_once_is_one_until_changed_and_stays_from_one_to_four(authed):
+    settings = authed.get("/api/settings").json()
+    assert settings["files_at_once"] == 1 and settings["max_at_once"] == 4
+    assert authed.patch("/api/settings", json={"files_at_once": 3}).json()["files_at_once"] == 3
+    assert authed.get("/api/settings").json()["files_at_once"] == 3
+    for bad in (0, 5, "2", 2.5, True):
+        assert authed.patch("/api/settings", json={"files_at_once": bad}).status_code in (400, 422)
+    assert authed.get("/api/settings").json()["files_at_once"] == 3
+
+
+def test_settings_offer_a_files_at_once_slider():
+    app_js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "type: 'range', id: 'files-at-once', min: 1, max: most" in app_js
+    assert "files_at_once: wanted" in app_js
+
+
+def test_a_library_can_have_its_own_files_at_once_limit(authed, tmp_path):
+    lib = add_library(authed, make_folder(tmp_path, "movies")).json()
+    assert lib["at_once"] == 0  # no limit of its own
+    changed = authed.patch(f"/api/libraries/{lib['id']}", json={"at_once": 2}).json()
+    assert changed["at_once"] == 2
+    for bad in (-1, 5, "2", True):
+        assert authed.patch(f"/api/libraries/{lib['id']}", json={"at_once": bad}).status_code in (400, 422)
+    assert authed.patch(f"/api/libraries/{lib['id']}", json={"at_once": 0}).json()["at_once"] == 0
+
+
+def test_library_options_offer_a_files_at_once_slider():
+    app_js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "type: 'range', id: 'lib-at-once', min: 0, max: 4" in app_js
+    assert "at_once: atOnce.value()" in app_js
+
+
+def test_the_graphics_card_check_is_off_until_turned_on(authed):
+    assert authed.get("/api/settings").json()["check_on_gpu"] is False
+    assert authed.patch("/api/settings", json={"check_on_gpu": True}).json()["check_on_gpu"] is True
+    assert authed.get("/api/settings").json()["check_on_gpu"] is True
+    assert authed.patch("/api/settings", json={"check_on_gpu": "yes"}).status_code in (400, 422)
+
+
+def test_settings_offer_the_graphics_card_check():
+    app_js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "'Check new files on the graphics card'" in app_js
+    assert "check_on_gpu: gpuBox.checked" in app_js
+
+
+def test_file_details_show_how_long_the_checks_took():
+    app_js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "/Check times: ([^\\n]+)/" in app_js and "field('Check time'" in app_js

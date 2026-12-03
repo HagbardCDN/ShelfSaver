@@ -395,3 +395,8 @@ details.secondary pre { white-space: pre-wrap; word-break: break-all; background
   th.hide-s, td.hide-s { display: none; }
   .sub.only-s { display: block; }
 }
+
+#files-at-once, #lib-at-once { flex: 1; max-width: 16rem; }
+.at-once-value { white-space: nowrap; }
+.at-once-value { min-width: 1.5rem; font-weight: 600; text-align: center; }
+.now-job { margin-top: 0.75rem; }

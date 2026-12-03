@@ -24,6 +24,7 @@ class Library:
     status: str = "ok"
     shrink_h265: bool = False
     remove_commentary: bool = False
+    at_once: int = 0  # most files converting at once from this library; 0 = no limit of its own
 
 
 @dataclass

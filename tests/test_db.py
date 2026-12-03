@@ -471,3 +471,27 @@ def test_an_older_database_gains_the_remove_commentary_column_switched_off(tmp_p
 def test_remove_commentary_is_saved_with_a_new_library_and_starts_off(db):
     assert db.add_library("TV", r"D:\TV", "medium", False, remove_commentary=True).remove_commentary is True
     assert db.add_library("Kids", r"D:\Kids", "medium", False).remove_commentary is False
+
+
+def test_an_older_database_gains_a_library_files_at_once_limit_of_none(tmp_path):
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(SCHEMA.replace("    at_once INTEGER NOT NULL DEFAULT 0,\n", ""))
+    conn.execute("INSERT INTO libraries(name, path, level, english_only) VALUES ('TV', 'tv', 'low', 1)")
+    conn.commit()
+    conn.close()
+    db = Database(path)
+    kept = db.list_libraries()[0]
+    assert kept.at_once == 0
+    db.update_library(kept.id, at_once=2)
+    assert db.list_libraries()[0].at_once == 2
+    db.close()
+
+
+def test_an_earlier_run_shows_how_it_ended_while_the_file_converts_again(db, lib):
+    f = db.upsert_file(lib.id, "a.mkv", 1, 1.0, "working")
+    first = db.start_run(f.id, 1, "H.265", None, "why")
+    db.update_run(first.id, state="not_worth_it", finished_at=time.time())
+    again = db.start_run(f.id, 1, "H.265", None, "why")
+    rows = {i["id"]: i["status"] for i in db.timeline()}
+    assert rows == {first.id: "skipped", again.id: "working"}
