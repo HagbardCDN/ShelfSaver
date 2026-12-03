@@ -611,6 +611,8 @@
       if (run.convert_seconds !== null && run.convert_seconds !== undefined && row.status === 'converted') {
         add(grid, [field('Conversion time', fmtSpan(run.convert_seconds))]);
       }
+      var checkTimes = /Check times: ([^\n]+)/.exec(run.log_tail || '');
+      if (checkTimes) add(grid, [field('Check time', checkTimes[1])]);
       if (run.finished_at) add(grid, [field('Finished', fmtDate(run.finished_at))]);
       if (run.checks) {
         var labels = [['length', 'Length'], ['tracks', 'Tracks'], ['plays', 'Plays through'], ['smaller', 'Smaller']];

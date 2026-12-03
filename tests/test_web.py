@@ -2115,3 +2115,8 @@ def test_settings_offer_the_graphics_card_check():
     app_js = (STATIC / "app.js").read_text(encoding="utf-8")
     assert "'Check new files on the graphics card'" in app_js
     assert "check_on_gpu: gpuBox.checked" in app_js
+
+
+def test_file_details_show_how_long_the_checks_took():
+    app_js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "/Check times: ([^\\n]+)/" in app_js and "field('Check time'" in app_js
