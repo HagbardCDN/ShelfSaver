@@ -297,7 +297,9 @@ def _video_hash(path: Path, video_index: int, hash_file: Path, ffmpeg, should_st
     args = ["-i", path, "-map", f"0:{video_index}", "-c:v", "copy"]
     if decode_audio:
         args += ["-map", "0:a?", "-c:a", "pcm_s32le"]
-    args += ["-f", "streamhash", "-hash", "md5", "-y", hash_file]
+    # murmur3: a 128-bit fingerprint several times faster than MD5, and plenty to notice any
+    # change; nothing here needs a cryptographic hash.
+    args += ["-f", "streamhash", "-hash", "murmur3", "-y", hash_file]
     result, said = _ffmpeg_pass(args, ffmpeg, should_stop, duration, on_progress, on_rate)
     fingerprint = None
     if result:
@@ -327,17 +329,39 @@ def _copied_video_matches(source: MediaInfo, output: Path, out_info: MediaInfo, 
     sv, ov = _main_video(source), _main_video(out_info)
     duration = out_info.duration or source.duration
     folder = Path(output).parent
-    result, said, original = _video_hash(source.path, sv.index, folder / "original.hash", ffmpeg,
-                                         should_stop, duration, _half(on_progress, False), on_rate)
-    if result is None or not result or original is None:
-        return None, said
-    result, said, new = _video_hash(Path(output), ov.index, folder / "new.hash", ffmpeg,
-                                    should_stop, duration, _half(on_progress, True), on_rate,
-                                    decode_audio=True)
-    if result is None:
+    fractions = [0.0, 0.0]
+
+    def half(side: int):
+        if on_progress is None:
+            return None
+
+        def report(fraction: float) -> None:
+            fractions[side] = fraction
+            on_progress(sum(fractions) / 2)
+        return report
+
+    # Both files are read at the same time.
+    found: dict = {}
+    passes = [
+        threading.Thread(target=lambda: found.__setitem__("original", _video_hash(
+            source.path, sv.index, folder / "original.hash", ffmpeg, should_stop, duration,
+            half(0), None)), daemon=True),
+        threading.Thread(target=lambda: found.__setitem__("new", _video_hash(
+            Path(output), ov.index, folder / "new.hash", ffmpeg, should_stop, duration,
+            half(1), on_rate, decode_audio=True)), daemon=True),
+    ]
+    for one in passes:
+        one.start()
+    for one in passes:
+        one.join()
+    o_result, _, original = found.get("original", (None, "", None))
+    result, said, new = found.get("new", (None, "", None))
+    if result is None or o_result is None:
         return None, ""
     if not result:
         return False, said
+    if not o_result or original is None:
+        return None, ""
     return (True, "") if new is not None and new == original else (None, "")
 
 
