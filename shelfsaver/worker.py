@@ -115,6 +115,17 @@ def _list_folder(path) -> list[os.DirEntry]:
         return list(entries)
 
 
+def _took(seconds: float) -> str:
+    seconds = int(round(seconds))
+    if seconds < 60:
+        return f"{seconds}s"
+    minutes, seconds = divmod(seconds, 60)
+    if minutes < 60:
+        return f"{minutes}m {seconds}s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h {minutes}m"
+
+
 def _format_name(codec: Optional[str]) -> str:
     return _FORMAT_NAMES.get(codec or "", (codec or "unknown").upper())
 
@@ -956,11 +967,20 @@ class Worker:
             source_info = probe(source_copy, self.config.ffprobe)
         except ProbeError as exc:
             raise _RunFailed("The copy on the scratch disk could not be read") from exc
+        stages = [("Checking", time.monotonic())]
+
+        def on_stage(step: str) -> None:
+            stages.append((step, time.monotonic()))
+            self._begin_step(job, step)
+
         verdict = verify_output(source_info, job.output, job.decision, self.config.ffmpeg,
-                                self.config.ffprobe, self._should_stop,
-                                on_stage=lambda step: self._begin_step(job, step),
+                                self.config.ffprobe, self._should_stop, on_stage=on_stage,
                                 on_progress=self._on_progress, on_rate=self._on_rate,
                                 decode_args=self._check_decode_args(job))
+        ends = [t for _, t in stages[1:]] + [time.monotonic()]
+        took = ", ".join(f"{step} {_took(end - start)}"
+                         for (step, start), end in zip(stages, ends))
+        job.log_tail = f"{job.log_tail.rstrip()}\n\nCheck times: {took}".lstrip()
         if verdict.log:
             job.log_tail = f"{job.log_tail.rstrip()}\n\nPlayback check:\n{verdict.log}"
         self.db.update_run(job.run.id, checks_json=json.dumps(verdict.checks),

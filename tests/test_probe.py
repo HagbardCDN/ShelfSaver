@@ -246,3 +246,13 @@ def test_probe_reads_the_comment_disposition_from_a_real_file(tmp_path):
     audio = [s for s in probe(out, "ffprobe").streams if s.kind == "audio"]
     assert [s.title for s in audio] == ["English", "Extra"]  # the title alone would not match
     assert [s.is_commentary for s in audio] == [False, True]
+
+
+def test_scan_streams_reports_how_far_through_the_file_it_is(tmp_path, monkeypatch):
+    from shelfsaver import probe as p
+    path = make_video(tmp_path / "a.mkv", seconds=4, size="320x240")
+    clock = iter(range(10_000))
+    monkeypatch.setattr(p.time, "monotonic", lambda: next(clock))  # every packet reports
+    seen = []
+    p.scan_streams(path, "ffprobe", duration=4.0, on_progress=seen.append)
+    assert seen and seen == sorted(seen) and seen[-1] > 0.5

@@ -216,15 +216,17 @@ class StreamSpan:
     max_gap: float
 
 
-def scan_streams(path, ffprobe, should_stop=lambda: False, strict=True) -> dict:
+def scan_streams(path, ffprobe, should_stop=lambda: False, strict=True,
+                 duration: float = 0.0, on_progress=None) -> dict:
     """Packet timing for every stream, keyed by stream index.
 
     strict=True fails on any ffprobe error output or non-zero exit (ProbeError);
     strict=False accepts whatever packets could be read. Raises ScanStopped if
-    should_stop() turns true.
+    should_stop() turns true. With a `duration`, `on_progress` hears how far through the
+    file the scan is (0 to 1).
     """
     cmd = [str(ffprobe), "-v", "error",
-           "-show_entries", "packet=stream_index,pts_time,dts_time,duration_time",
+           "-show_entries", "packet=stream_index,pts_time,dts_time",
            "-of", "csv=p=0", str(path)]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
@@ -245,6 +247,7 @@ def scan_streams(path, ffprobe, should_stop=lambda: False, strict=True) -> dict:
     times: dict = {}
     stopped = False
     next_check = 0.0
+    furthest = 0.0
     try:
         for raw in proc.stdout:
             now = time.monotonic()
@@ -253,6 +256,8 @@ def scan_streams(path, ffprobe, should_stop=lambda: False, strict=True) -> dict:
                     stopped = True
                     break
                 next_check = now + 0.2
+                if on_progress is not None and duration > 0:
+                    on_progress(max(0.0, min(1.0, furthest / duration)))
             parts = raw.decode("utf-8", "replace").strip().split(",")
             if len(parts) < 3:
                 continue
@@ -263,6 +268,8 @@ def scan_streams(path, ffprobe, should_stop=lambda: False, strict=True) -> dict:
             if index is None or when is None:
                 continue
             times.setdefault(index, array("d")).append(when)
+            if when > furthest:
+                furthest = when
     finally:
         if proc.poll() is None:
             proc.terminate()

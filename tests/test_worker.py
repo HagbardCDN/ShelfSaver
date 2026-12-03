@@ -2549,3 +2549,11 @@ def test_the_playback_check_uses_the_graphics_card_only_when_asked(env):
     env.queue_video("two.mkv")
     env.worker.process_one()
     assert seen[0] == [] and seen[1] == env.worker.encoder.decode_args()
+
+
+def test_the_run_log_says_how_long_each_part_of_the_check_took(env):
+    env.queue_video()
+    env.worker.process_one()
+    log = env.run_row()["log_tail"]
+    assert "Check times: Checking " in log
+    assert "Checking tracks " in log and "Checking playback " in log

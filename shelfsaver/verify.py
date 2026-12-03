@@ -26,6 +26,7 @@ REASONS = {
     "plays": "New file failed the playback check",
 }
 PLAYBACK_STEP = "Checking playback"
+TRACKS_STEP = "Checking tracks"
 LOST_DOLBY_VISION = "New file lost the Dolby Vision picture"
 SOURCE_CUT_SHORT ="The original seems to be cut short, so it was left alone"
 
@@ -120,7 +121,7 @@ def _source_cut_short(source: MediaInfo, spans: dict, pairs) -> bool:
 
 
 def _stream_lengths_ok(source: MediaInfo, output: MediaInfo, out_path, decision,
-                       ffprobe, should_stop):
+                       ffprobe, should_stop, on_progress=None):
     """True/False, or None when stopped. Raises `_SourceCutShort` for a cut-short original.
 
     Each kept stream must start and end where its source stream does (both measured
@@ -131,8 +132,11 @@ def _stream_lengths_ok(source: MediaInfo, output: MediaInfo, out_path, decision,
     if pairs is None:
         return False
     try:
-        src = scan_streams(source.path, ffprobe, should_stop, strict=False)
-        out = scan_streams(out_path, ffprobe, should_stop, strict=True)
+        src = scan_streams(source.path, ffprobe, should_stop, strict=False,
+                           duration=source.duration, on_progress=_half(on_progress, False))
+        out = scan_streams(out_path, ffprobe, should_stop, strict=True,
+                           duration=output.duration or source.duration,
+                           on_progress=_half(on_progress, True))
     except ScanStopped:
         return None
     except ProbeError:
@@ -321,8 +325,11 @@ def verify_output(source: MediaInfo, output, decision: Decision, ffmpeg, ffprobe
     # a longer duration), so length is judged from per-stream packet timing. It runs
     # even when the file is too big, so a truncated file is never excused as "not worth it".
     if checks["tracks"]:
+        if on_stage is not None:
+            on_stage(TRACKS_STEP)
         try:
-            lengths = _stream_lengths_ok(source, out, output, decision, ffprobe, should_stop)
+            lengths = _stream_lengths_ok(source, out, output, decision, ffprobe, should_stop,
+                                         on_progress)
         except _SourceCutShort:
             return VerifyResult(False, checks, SOURCE_CUT_SHORT)
         if lengths is None:

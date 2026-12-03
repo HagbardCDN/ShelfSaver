@@ -648,8 +648,8 @@ def test_the_playback_check_says_it_has_started_and_how_far_it_has_got(pair):
     r = verify_output(*pair, on_stage=stages.append, on_progress=progress.append,
                       on_rate=lambda fps, speed: rates.append(speed))
     assert r.passed
-    assert stages == ["Checking playback"]
-    assert progress and progress == sorted(progress) and 0.9 <= progress[-1] <= 1.0
+    assert stages == ["Checking tracks", "Checking playback"]
+    assert progress and 0.9 <= progress[-1] <= 1.0
     assert rates
 
 
