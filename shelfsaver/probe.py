@@ -217,15 +217,68 @@ class StreamSpan:
 
 
 def scan_streams(path, ffprobe, should_stop=lambda: False, strict=True,
-                 duration: float = 0.0, on_progress=None) -> dict:
+                 duration: float = 0.0, on_progress=None, streams=None) -> dict:
     """Packet timing for every stream, keyed by stream index.
 
     strict=True fails on any ffprobe error output or non-zero exit (ProbeError);
     strict=False accepts whatever packets could be read. Raises ScanStopped if
     should_stop() turns true. With a `duration`, `on_progress` hears how far through the
     file the scan is (0 to 1).
+
+    `streams` limits the scan to those stream indexes, each read by its own ffprobe at the
+    same time. Listing packets is what takes the time (a TrueHD soundtrack has over a thousand
+    a second), so this is much faster than one ffprobe listing every stream in turn.
     """
-    cmd = [str(ffprobe), "-v", "error",
+    if streams is None:
+        return _scan(path, ffprobe, should_stop, strict, duration, on_progress, None)
+    wanted = list(dict.fromkeys(streams))
+    if not wanted:
+        return {}
+    fractions = [0.0] * len(wanted)
+    results: list = [None] * len(wanted)
+    problems: list = [None] * len(wanted)
+    failed = threading.Event()
+
+    def stop_all() -> bool:
+        return failed.is_set() or should_stop()
+
+    def reporter(slot: int):
+        if on_progress is None:
+            return None
+
+        def report(fraction: float) -> None:
+            fractions[slot] = fraction
+            on_progress(sum(fractions) / len(fractions))
+        return report
+
+    def run(slot: int, index: int) -> None:
+        try:
+            results[slot] = _scan(path, ffprobe, stop_all, strict, duration, reporter(slot), index)
+        except BaseException as exc:  # handed back to the caller below
+            problems[slot] = exc
+            if not isinstance(exc, ScanStopped):
+                failed.set()
+
+    threads = [threading.Thread(target=run, args=(slot, index), daemon=True)
+               for slot, index in enumerate(wanted)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    real = [p for p in problems if p is not None and not isinstance(p, ScanStopped)]
+    if real:
+        raise real[0]
+    if any(problems):
+        raise ScanStopped()
+    spans: dict = {}
+    for result in results:
+        spans.update(result)
+    return spans
+
+
+def _scan(path, ffprobe, should_stop, strict, duration, on_progress, index) -> dict:
+    select = [] if index is None else ["-select_streams", str(index)]
+    cmd = [str(ffprobe), "-v", "error", *select,
            "-show_entries", "packet=stream_index,pts_time,dts_time",
            "-of", "csv=p=0", str(path)]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)

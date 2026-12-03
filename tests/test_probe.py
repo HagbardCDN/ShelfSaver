@@ -256,3 +256,28 @@ def test_scan_streams_reports_how_far_through_the_file_it_is(tmp_path, monkeypat
     seen = []
     p.scan_streams(path, "ffprobe", duration=4.0, on_progress=seen.append)
     assert seen and seen == sorted(seen) and seen[-1] > 0.5
+
+
+def test_scan_streams_can_read_only_some_streams_each_on_its_own(tmp_path):
+    from shelfsaver.probe import scan_streams
+    path = make_video(tmp_path / "a.mkv", seconds=4, size="320x240",
+                      audio=[("eng", "Main"), ("spa", "Spanish")])
+    everything = scan_streams(path, "ffprobe")
+    some = scan_streams(path, "ffprobe", streams=[0, 2])
+    assert set(some) == {0, 2}
+    assert some[0] == everything[0] and some[2] == everything[2]
+    assert scan_streams(path, "ffprobe", streams=[]) == {}
+
+
+def test_a_failing_stream_scan_fails_the_whole_scan(tmp_path, monkeypatch):
+    from shelfsaver import probe as p
+    path = make_video(tmp_path / "a.mkv", seconds=2, size="320x240")
+    real = p._scan
+
+    def one_breaks(path, ffprobe, should_stop, strict, duration, on_progress, index):
+        if index == 1:
+            raise p.ProbeError("File could not be scanned")
+        return real(path, ffprobe, should_stop, strict, duration, on_progress, index)
+    monkeypatch.setattr(p, "_scan", one_breaks)
+    with pytest.raises(p.ProbeError):
+        p.scan_streams(path, "ffprobe", streams=[0, 1])

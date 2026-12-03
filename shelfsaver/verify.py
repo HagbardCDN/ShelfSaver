@@ -131,20 +131,62 @@ def _stream_lengths_ok(source: MediaInfo, output: MediaInfo, out_path, decision,
     pairs = _kept_pairs(source, output, decision)
     if pairs is None:
         return False
-    try:
-        src = scan_streams(source.path, ffprobe, should_stop, strict=False,
-                           duration=source.duration, on_progress=_half(on_progress, False))
-        out = scan_streams(out_path, ffprobe, should_stop, strict=True,
-                           duration=output.duration or source.duration,
-                           on_progress=_half(on_progress, True))
-    except ScanStopped:
+    # Both files are read at the same time, each stream by its own ffprobe. Only the kept
+    # streams of the original are needed; every stream of the new file is read, so an error
+    # anywhere in it is seen.
+    kept_src = [s for s, _ in pairs]
+    every_out = [st.index for st in output.streams] or None
+    fractions = [0.0, 0.0]
+
+    def half(side: int):
+        if on_progress is None:
+            return None
+
+        def report(fraction: float) -> None:
+            fractions[side] = fraction
+            on_progress(sum(fractions) / 2)
+        return report
+
+    found: dict = {}
+
+    def read(side: str, *args, **kwargs) -> None:
+        try:
+            found[side] = scan_streams(*args, **kwargs)
+        except (ScanStopped, ProbeError) as exc:
+            found[side] = exc
+
+    readers = [
+        threading.Thread(target=read, daemon=True, args=("src", source.path, ffprobe, should_stop),
+                         kwargs=dict(strict=False, duration=source.duration,
+                                     on_progress=half(0), streams=kept_src)),
+        threading.Thread(target=read, daemon=True, args=("out", out_path, ffprobe, should_stop),
+                         kwargs=dict(strict=True, duration=output.duration or source.duration,
+                                     on_progress=half(1), streams=every_out)),
+    ]
+    for reader in readers:
+        reader.start()
+    for reader in readers:
+        reader.join()
+    src, out = found.get("src"), found.get("out")
+    if isinstance(src, ScanStopped) or isinstance(out, ScanStopped) or should_stop():
         return None
-    except ProbeError:
+    if isinstance(src, ProbeError) or isinstance(out, ProbeError) or src is None or out is None:
         return False
     if any(s not in src or o not in out for s, o in pairs):
         return False
     if _source_cut_short(source, src, pairs):
-        raise _SourceCutShort()
+        # A stream that wasn't read may outlast the kept ones; read the rest before deciding.
+        rest = [st.index for st in source.streams if st.index not in src]
+        if rest:
+            try:
+                src = {**src, **scan_streams(source.path, ffprobe, should_stop, strict=False,
+                                             streams=rest)}
+            except ScanStopped:
+                return None
+            except ProbeError:
+                pass
+        if _source_cut_short(source, src, pairs):
+            raise _SourceCutShort()
     allowed = max(1.0, 0.002 * source.duration)
     src_origin = min(src[s].start for s, _ in pairs)
     out_origin = min(out[o].start for _, o in pairs)
