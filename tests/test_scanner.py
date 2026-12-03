@@ -342,6 +342,36 @@ def test_english_only_strips_converted_file_with_extra_audio(env):
     assert env.db.get_file(row.id).status == "queued"
 
 
+def _skipped_as_dolby_vision(env):
+    path = env.root / "dv.mkv"
+    make_video(path, seconds=2, size=SIZE, vcodec="libx265", crf=28,
+               audio=(("eng", "English"), ("spa", "Spanish")))
+    st = os.stat(path)
+    env.db.upsert_file(env.lib.id, str(path), st.st_size, st.st_mtime, "skipped",
+                       "Dolby Vision, left as is")
+    env.db.set_setting(f"dolby_vision_rechecked:{env.lib.id}", "")  # as before the update
+    return path
+
+
+def test_dolby_vision_files_skipped_before_the_update_are_decided_again_once(env):
+    path = _skipped_as_dolby_vision(env)
+    env.db.update_library(env.lib.id, english_only=True)
+    env.scanner.scan_library(env.lib.id)
+    assert env.status(path) == "queued"
+    st = os.stat(path)
+    env.db.upsert_file(env.lib.id, str(path), st.st_size, st.st_mtime, "skipped",
+                       "Dolby Vision, left as is")
+    env.scanner.scan_library(env.lib.id)
+    assert env.status(path) == "skipped"  # only once
+
+
+def test_dolby_vision_recheck_leaves_libraries_without_track_removal_alone(env):
+    path = _skipped_as_dolby_vision(env)
+    env.scanner.scan_library(env.lib.id)
+    assert env.reason(path) == "Dolby Vision, left as is"
+    assert env.db.get_setting(f"dolby_vision_rechecked:{env.lib.id}") == "1"
+
+
 def test_the_scanner_keeps_the_default_language_from_settings(env):
     path = env.root / "multi.mkv"
     make_video(path, seconds=2, size=SIZE, vcodec="libx265", crf=28,

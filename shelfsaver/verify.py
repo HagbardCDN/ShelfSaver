@@ -25,7 +25,8 @@ REASONS = {
     "smaller": "Would not save enough",
     "plays": "New file failed the playback check",
 }
-SOURCE_CUT_SHORT = "The original seems to be cut short, so it was left alone"
+LOST_DOLBY_VISION = "New file lost the Dolby Vision picture"
+SOURCE_CUT_SHORT ="The original seems to be cut short, so it was left alone"
 
 
 class _SourceCutShort(Exception):
@@ -215,6 +216,9 @@ def verify_output(source: MediaInfo, output, decision: Decision, ffmpeg, ffprobe
         out = probe(output, ffprobe)
     except ProbeError:
         return VerifyResult(False, checks, "New file could not be read")
+
+    if source.dolby_vision and not out.dolby_vision:
+        return VerifyResult(False, checks, LOST_DOLBY_VISION)
 
     checks["tracks"] = _tracks_ok(source, out, decision)
     checks["smaller"] = _smaller_ok(source, out, decision)

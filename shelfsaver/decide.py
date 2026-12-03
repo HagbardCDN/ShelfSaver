@@ -12,6 +12,7 @@ _DUB = re.compile(r"\bdub(bed)?\b", re.IGNORECASE)
 
 _EFFICIENT_WHY = "Already stored in a modern, efficient format"
 STRIP_WHY = "Only the extra audio tracks can be removed"
+DOLBY_VISION = "Dolby Vision, left as is"
 SAMPLE_SHORT = "Sample showed too little saving"
 SAMPLE_FAILED = "Sample test failed"
 # Skip reasons that mean an H.265 file was already tried, so it isn't sampled again.
@@ -73,9 +74,6 @@ def decide(info: MediaInfo, level: str, english_only: bool,
         return _skip("Read-only file", "The file is marked read-only")
     if not info.video_codec:
         return _skip("No video", "The file has no video track")
-    if info.dolby_vision:
-        return _skip("Dolby Vision, left as is",
-                     "Converting would lose the Dolby Vision picture")
 
     removal = audio_to_remove(info.streams, language) if english_only else ()
     if remove_commentary:
@@ -85,7 +83,11 @@ def decide(info: MediaInfo, level: str, english_only: bool,
 
     skip = None
     sample_first = False
-    if info.video_codec == "hevc":
+    if info.dolby_vision:
+        # Never converted, but its extra audio can still go: removing tracks copies the video
+        # as it is, and the Dolby Vision picture travels inside the video.
+        skip = (DOLBY_VISION, "Converting would lose the Dolby Vision picture")
+    elif info.video_codec == "hevc":
         oversized = (shrink_h265 and info.color_transfer not in HDR_TRANSFERS
                      and _over_limit(info, level))
         sample_first = oversized and not tried

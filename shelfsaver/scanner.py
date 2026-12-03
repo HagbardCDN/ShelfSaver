@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import swap
-from .decide import TRIED_REASONS, decide
+from .decide import DOLBY_VISION, TRIED_REASONS, decide
 from .languages import load_language
 from .models import IGNORED_REASON, FileRow, Library
 from .probe import UNREADABLE, ProbeError, file_details, probe
@@ -339,6 +339,8 @@ class Scanner:
                 self._to_check -= to_check
         if came_back and not self._stopping():
             self.reevaluate(library.id)  # its settings may have changed while it was away
+        if not self._stopping():
+            self._recheck_dolby_vision(library)
         if self._stopping() or problems or not self._reachable(library):
             return
         for key, row in rows.items():
@@ -397,6 +399,21 @@ class Scanner:
                 continue  # nothing can change for a converted file without track removal
             if not self._process(library, row.path, self.db.get_file(row.id), force=True):
                 self._add_pending(row.path)
+
+    def _recheck_dolby_vision(self, library: Library) -> None:
+        """Once per library: Dolby Vision files were once skipped whole, before their extra audio
+        could be removed, so the ones skipped then are decided again."""
+        key = f"dolby_vision_rechecked:{library.id}"
+        if self.db.get_setting(key):
+            return
+        if library.english_only or library.remove_commentary:
+            for row in self.db.files_in_library(library.id):
+                if self._stopping():
+                    return  # not marked done, so it carries on after the next start
+                if row.status == "skipped" and row.reason == DOLBY_VISION:
+                    if not self._process(library, row.path, self.db.get_file(row.id), force=True):
+                        self._add_pending(row.path)
+        self.db.set_setting(key, "1")
 
     @staticmethod
     def _library_for(path: str, libraries) -> Optional[Library]:
