@@ -33,7 +33,7 @@ permissions:
   contents: read
 
 env:
-  IMAGE: ghcr.io/jasonadams1301-web/shelfsaver
+  IMAGE: ghcr.io/hagbardcdn/shelfsaver
 
 jobs:
   image:
@@ -95,7 +95,7 @@ jobs:
           fi
           # Publish only from the real repository. A fork's copy of this workflow would fail
           # to log in anyway; this says so plainly instead.
-          if [ "$GITHUB_REPOSITORY" != "jasonadams1301-web/ShelfSaver" ]; then
+          if [ "$GITHUB_REPOSITORY" != "HagbardCDN/ShelfSaver" ]; then
             publish=false
           fi
           # The image names to publish: a release as <version> and "latest", the dev branch as "dev".
