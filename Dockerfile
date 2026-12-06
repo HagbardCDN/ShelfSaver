@@ -7,7 +7,7 @@ FROM debian:trixie-slim
 
 # Standard labels. "source" is what GitHub's container registry reads to connect the package to
 # this repository's page. They are plain metadata: nothing is sent anywhere.
-LABEL org.opencontainers.image.source="https://github.com/jasonadams1301-web/ShelfSaver" \
+LABEL org.opencontainers.image.source="https://github.com/HagbardCDN/ShelfSaver" \
       org.opencontainers.image.licenses="Apache-2.0"
 
 # `apt-get upgrade` pulls in any security fix published since the base image was built (a stale

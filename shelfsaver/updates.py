@@ -29,7 +29,7 @@ from . import __version__
 
 logger = logging.getLogger(__name__)
 
-REPO = "jasonadams1301-web/ShelfSaver"
+REPO = "HagbardCDN/ShelfSaver"
 RELEASES_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 TIMEOUT_SECONDS = 15
 USER_AGENT = f"ShelfSaver/{__version__}"
@@ -157,9 +157,9 @@ def install_kind(*, is_windows: bool, prefix: str, program_files: str,
 def how_to_update(kind: str, version: str, url: str) -> Optional[str]:
     """How to update by hand, for copies that can't update themselves."""
     if kind == "docker" and is_dev_version(version):
-        return "Pull the test image: ghcr.io/jasonadams1301-web/shelfsaver:dev"
+        return "Pull the test image: ghcr.io/hagbardcdn/shelfsaver:dev"
     if kind == "docker":
-        return f"Pull the new image: ghcr.io/jasonadams1301-web/shelfsaver:{version}"
+        return f"Pull the new image: ghcr.io/hagbardcdn/shelfsaver:{version}"
     if kind == "linux":
         return f"Download it from {url} and run install.sh again."
     if kind == "dev":

@@ -10,7 +10,7 @@ You use it from a web page, and it runs on:
 
 - **Windows 11**: see [Install on Windows](#install-on-windows).
 - **Linux** (Debian and Ubuntu), as a service: see [Install as a service](#install-as-a-service-debian-and-ubuntu).
-- **Docker**, including Unraid: the image is `ghcr.io/jasonadams1301-web/shelfsaver`, see
+- **Docker**, including Unraid: the image is `ghcr.io/hagbardcdn/shelfsaver`, see
   [Docker](#docker-unraid-or-any-linux-host).
 
 Windows is where it has run longest. Linux and Docker are newer and have had less real-world use.
@@ -208,7 +208,7 @@ wins if both are set.
 
 ### Docker (Unraid, or any Linux host)
 
-The image is published as `ghcr.io/jasonadams1301-web/shelfsaver` (`latest`, or a version such as
+The image is published as `ghcr.io/hagbardcdn/shelfsaver` (`latest`, or a version such as
 `0.6.2`). It has FFmpeg 7.1 (`hevc_nvenc`, `hevc_qsv` and `hevc_vaapi`), Intel's media driver,
 Mesa's driver for AMD cards and ShelfSaver, and is about 950 MB, almost all of it FFmpeg's
 libraries. Each release publishes a new
@@ -219,11 +219,11 @@ image, and the latest release is rebuilt every week to pick up Debian's security
 docker run -d --name shelfsaver -p 8642:8642 --device /dev/dri \
   -e PUID=99 -e PGID=100 \
   -v /path/to/appdata:/config -v /path/to/media:/media -v /path/to/scratch:/scratch \
-  ghcr.io/jasonadams1301-web/shelfsaver:latest
+  ghcr.io/hagbardcdn/shelfsaver:latest
 # NVIDIA (needs the NVIDIA Container Toolkit):
 docker run -d --name shelfsaver -p 8642:8642 --gpus all -e PUID=99 -e PGID=100 \
   -v /path/to/appdata:/config -v /path/to/media:/media -v /path/to/scratch:/scratch \
-  ghcr.io/jasonadams1301-web/shelfsaver:latest
+  ghcr.io/hagbardcdn/shelfsaver:latest
 ```
 
 To build the image yourself instead, run `docker build -t shelfsaver .` in this folder and use

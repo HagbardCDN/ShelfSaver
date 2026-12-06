@@ -173,7 +173,7 @@ def test_workflow_publishes_releases_as_latest_and_the_dev_branch_as_dev(
         pytest.skip("needs bash")
     out = tmp_path / "out"
     env = {"EVENT": "push", "REF_TYPE": ref_type, "REF_NAME": ref_name, "IMAGE": "IMG",
-           "GITHUB_OUTPUT": str(out), "GITHUB_REPOSITORY": "jasonadams1301-web/ShelfSaver",
+           "GITHUB_OUTPUT": str(out), "GITHUB_REPOSITORY": "HagbardCDN/ShelfSaver",
            "PATH": "/usr/bin:/bin"}
     subprocess.run(["bash", "-c", _release_step_script()], env=env, check=True, cwd=tmp_path)
     got = dict(line.split("=", 1) for line in out.read_text().splitlines())
