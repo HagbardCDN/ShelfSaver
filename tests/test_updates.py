@@ -112,7 +112,7 @@ def test_check_handles_github_errors(answer):
 def test_check_asks_the_releases_latest_address():
     seen = []
     check_latest("0.7.1", lambda url: seen.append(url) or {"tag_name": "v0.7.1"})
-    assert seen == ["https://api.github.com/repos/jasonadams1301-web/ShelfSaver/releases/latest"]
+    assert seen == ["https://api.github.com/repos/HagbardCDN/ShelfSaver/releases/latest"]
 
 
 # ---- what kind of copy this is
@@ -136,7 +136,7 @@ def test_install_kind(kw, kind):
 
 def test_how_to_update_per_kind():
     assert how_to_update("windows", "0.7.2", "u") is None
-    assert "ghcr.io/jasonadams1301-web/shelfsaver:0.7.2" in how_to_update("docker", "0.7.2", "u")
+    assert "ghcr.io/hagbardcdn/shelfsaver:0.7.2" in how_to_update("docker", "0.7.2", "u")
     assert "install.sh" in how_to_update("linux", "0.7.2", "u")
     assert "wasn't installed by setup" in how_to_update("dev", "0.7.2", "u")
 
@@ -175,14 +175,14 @@ def test_prepare_unpacks_and_checks_the_version(tmp_path):
     root = prepare("0.7.2", tmp_path / "update", serving(make_release_zip("0.7.2"), seen))
     assert (root / "scripts" / "install.ps1").is_file()
     assert root.parent == tmp_path / "update" / "v0.7.2"
-    assert seen == ["https://github.com/jasonadams1301-web/ShelfSaver/archive/refs/tags/v0.7.2.zip"]
+    assert seen == ["https://github.com/HagbardCDN/ShelfSaver/archive/refs/tags/v0.7.2.zip"]
 
 
 def test_prepare_downloads_a_dev_build_by_its_commit(tmp_path):
     seen = []
     prepare("0.8.4.dev2", tmp_path / "update", serving(make_release_zip("0.8.4.dev2"), seen),
             ref=DEV_SHA)
-    assert seen == [f"https://github.com/jasonadams1301-web/ShelfSaver/archive/{DEV_SHA}.zip"]
+    assert seen == [f"https://github.com/HagbardCDN/ShelfSaver/archive/{DEV_SHA}.zip"]
 
 
 def test_prepare_refuses_a_dev_ref_that_is_not_a_commit(tmp_path):
@@ -333,7 +333,7 @@ def test_a_dev_update_installs_the_checked_commit(tmp_path):
     assert result["dev"] is True and result["channel"] == "dev" and result["can_update"]
     updater.start()
     updater.tick()
-    assert seen == [f"https://github.com/jasonadams1301-web/ShelfSaver/archive/{DEV_SHA}.zip"]
+    assert seen == [f"https://github.com/HagbardCDN/ShelfSaver/archive/{DEV_SHA}.zip"]
     assert len(runs) == 1
 
 

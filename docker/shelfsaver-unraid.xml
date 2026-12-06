@@ -11,13 +11,13 @@
 -->
 <Container version="2">
   <Name>ShelfSaver</Name>
-  <Repository>ghcr.io/jasonadams1301-web/shelfsaver:latest</Repository>
-  <Registry>https://github.com/jasonadams1301-web/ShelfSaver</Registry>
+  <Repository>ghcr.io/hagbardcdn/shelfsaver:latest</Repository>
+  <Registry>https://github.com/HagbardCDN/ShelfSaver</Registry>
   <Network>bridge</Network>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
-  <Support>https://github.com/jasonadams1301-web/ShelfSaver/issues</Support>
-  <Project>https://github.com/jasonadams1301-web/ShelfSaver</Project>
+  <Support>https://github.com/HagbardCDN/ShelfSaver/issues</Support>
+  <Project>https://github.com/HagbardCDN/ShelfSaver</Project>
   <Overview>Watches your video library folders and converts worthwhile files to H.265 on the GPU, checking each result before it replaces the original. Intel Quick Sync or AMD Radeon (pass /dev/dri), or NVIDIA NVENC (add --runtime=nvidia to Extra Parameters). It picks whichever works.</Overview>
   <Category>MediaApp:Video Tools:</Category>
   <WebUI>http://[IP]:[PORT:8642]/</WebUI>
